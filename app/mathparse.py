@@ -16,6 +16,11 @@ MAX_DIGITS = 7
 MAX_EXPONENT = 4
 MAX_DEGREE = 6
 MAX_PLUS_MINUS = 2
+# Upper bound on the decimal digits any constant in a line can reach. It stops
+# nested powers such as ((9^4)^4)^4... from building astronomically large
+# integers (a CPU/memory DoS) and keeps every value convertible to float.
+MAX_MAGNITUDE_DIGITS = 400
+_ASCII_DIGITS = frozenset("0123456789")
 
 
 class ParseError(ValueError):
@@ -32,6 +37,14 @@ class Expr:
     deg: int
     has_var: bool
     has_sqrt: bool
+    # Conservative upper bound on the digits of any number this node evaluates to.
+    mag: int
+
+
+def _check_mag(mag: int) -> int:
+    if mag > MAX_MAGNITUDE_DIGITS:
+        raise ParseError("Numbers in this line are too large")
+    return mag
 
 
 @dataclass(frozen=True)
@@ -42,6 +55,11 @@ class Num(Expr):
         object.__setattr__(self, "deg", 0)
         object.__setattr__(self, "has_var", False)
         object.__setattr__(self, "has_sqrt", False)
+        object.__setattr__(
+            self,
+            "mag",
+            len(str(abs(value.numerator))) + len(str(value.denominator)),
+        )
         object.__setattr__(self, "value", value)
 
 
@@ -53,6 +71,7 @@ class Var(Expr):
         object.__setattr__(self, "deg", 1)
         object.__setattr__(self, "has_var", True)
         object.__setattr__(self, "has_sqrt", False)
+        object.__setattr__(self, "mag", 1)
         object.__setattr__(self, "name", name)
 
 
@@ -66,6 +85,7 @@ class Sqrt(Expr):
         object.__setattr__(self, "deg", 0)
         object.__setattr__(self, "has_var", False)
         object.__setattr__(self, "has_sqrt", True)
+        object.__setattr__(self, "mag", arg.mag)
         object.__setattr__(self, "arg", arg)
 
 
@@ -78,6 +98,7 @@ class UnaryOp(Expr):
         object.__setattr__(self, "deg", operand.deg)
         object.__setattr__(self, "has_var", operand.has_var)
         object.__setattr__(self, "has_sqrt", operand.has_sqrt)
+        object.__setattr__(self, "mag", operand.mag)
         object.__setattr__(self, "op", op)
         object.__setattr__(self, "operand", operand)
 
@@ -89,6 +110,7 @@ class BinOp(Expr):
     right: Expr
 
     def __init__(self, op: Literal["+", "-", "*", "/"], left: Expr, right: Expr) -> None:
+        mag = _check_mag(left.mag + right.mag + (1 if op in ("+", "-") else 0))
         if op in ("+", "-"):
             deg = max(left.deg, right.deg)
         elif op == "*":
@@ -102,7 +124,10 @@ class BinOp(Expr):
                     if exact_r == 0:
                         raise ParseError("Division by zero")
                 else:
-                    c_val = eval_const_complex(right)
+                    try:
+                        c_val = eval_const_complex(right)
+                    except (OverflowError, ZeroDivisionError) as exc:
+                        raise ParseError("Numbers in this line are too large") from exc
                     if abs(c_val) < 1e-15:
                         raise ParseError("Division by zero")
             deg = max(left.deg, right.deg)
@@ -112,6 +137,7 @@ class BinOp(Expr):
         object.__setattr__(self, "deg", deg)
         object.__setattr__(self, "has_var", left.has_var or right.has_var)
         object.__setattr__(self, "has_sqrt", left.has_sqrt or right.has_sqrt)
+        object.__setattr__(self, "mag", mag)
         object.__setattr__(self, "op", op)
         object.__setattr__(self, "left", left)
         object.__setattr__(self, "right", right)
@@ -128,7 +154,9 @@ class Pow(Expr):
         deg = base.deg * exp
         if deg > MAX_DEGREE:
             raise ParseError(f"Expression degree exceeds maximum of {MAX_DEGREE}")
+        mag = _check_mag(max(1, base.mag * exp))
         object.__setattr__(self, "deg", deg)
+        object.__setattr__(self, "mag", mag)
         object.__setattr__(self, "has_var", base.has_var)
         object.__setattr__(self, "has_sqrt", base.has_sqrt)
         object.__setattr__(self, "base", base)
@@ -296,6 +324,14 @@ _REPLACEMENTS = (
     ("\u00b2", "^2"), # superscript 2 ²
     ("\u00b3", "^3"), # superscript 3 ³
     ("\u2074", "^4"), # superscript 4 ⁴
+    # Remaining superscript digits (exponents above 4 are rejected later with a clear message)
+    ("\u2070", "^0"),
+    ("\u00b9", "^1"),
+    ("\u2075", "^5"),
+    ("\u2076", "^6"),
+    ("\u2077", "^7"),
+    ("\u2078", "^8"),
+    ("\u2079", "^9"),
     ("**", "^"),
     ("\u221a", " sqrt "),  # square root √
 )
@@ -361,11 +397,11 @@ def _tokenize(text: str, var: str) -> list[Token]:
             i += 1
             continue
 
-        if ch.isdigit() or ch == ".":
+        if ch in _ASCII_DIGITS or ch == ".":
             j = i
             dot_count = 0
             digits = 0
-            while j < n and (norm[j].isdigit() or norm[j] == "."):
+            while j < n and (norm[j] in _ASCII_DIGITS or norm[j] == "."):
                 if norm[j] == ".":
                     dot_count += 1
                     if dot_count > 1:

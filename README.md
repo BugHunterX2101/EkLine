@@ -63,7 +63,7 @@ flowchart TB
 
     subgraph Transport["HTTP layer (pick one)"]
         STD["app/server.py<br/>stdlib ThreadingHTTPServer<br/>RAM-only multipart parser"]
-        FAST["app/main.py<br/>FastAPI factory create_app()<br/>bypasses disk-spooling UploadFile"]
+        FAST["app/main.py<br/>FastAPI factory create_app()<br/>bypasses disk-spooling UploadFile,<br/>runs handlers in a threadpool"]
     end
 
     subgraph Ingest["Ingest (RAM only)"]
@@ -86,10 +86,11 @@ flowchart TB
     UI -- "fetch JSON / multipart" --> STD
     UI -- "fetch JSON / multipart" --> FAST
     FAST -- "reuses handlers" --> STD
-    STD --> IMG
+    STD -- "uploaded photos only" --> IMG
     IMG -- "clean JPEGs" --> RD
+    STD -- "sample page (no decoding)" --> RD
     RD -- "ReadResult (question, lines, unsure)" --> ENG
-    STD --> ENG
+    STD -- "typed lines / confirm / turn / card" --> ENG
     ENG --> COACH
     ENG --> CHK
     ENG --> TAG
@@ -97,9 +98,14 @@ flowchart TB
     ENG --> MSG
     ENG --> GRD
     CHK --> MP
+    TAG --> CHK
     TAG --> MP
     TWIN --> CHK
+    TWIN --> MP
+    GRD --> CHK
+    GRD -- "shared symbol table" --> MP
     ENG --> MOD
+    MSG --> MOD
     RD -. "vision API (optional)" .-> EXT[("OpenAI / Anthropic")]
 ```
 
@@ -129,17 +135,26 @@ sequenceDiagram
     S->>UI: Snap photo / pick sample / type lines
     UI->>UI: Canvas resize before upload
     UI->>H: POST /session (multipart: photos, language, sample)
-    H->>H: Rate limit, 17 MB body cap, max 2 photos
-    H->>I: prepare(bytes)
-    I-->>H: Clean JPEG (metadata stripped, max 1600 px)
-    H->>R: read(jpegs)
-    R-->>H: ReadResult {question, lines, unsure, readable}
+    H->>H: Session rate limit, 17 MB body cap, language, max 2 photos, 200-session cap
+    alt sample page chosen
+        H->>R: FakeReader(sample).read() (uploaded photos are never decoded)
+        R-->>H: ReadResult {question, lines, unsure, readable}
+    else photos uploaded
+        H->>H: Photo rate limit (checked before any decoding)
+        H->>I: prepare(bytes)
+        I-->>H: Clean JPEG (metadata stripped, max 1600 px)
+        H->>R: read(jpegs)
+        R-->>H: ReadResult {question, lines, unsure, readable}
+    else typing the lines instead
+        H->>H: Empty ReadResult (the student types every line)
+    end
     H->>E: create_session()
     E-->>UI: View {phase: "confirm", lines, unsure}
 
     S->>UI: Fix misreads, confirm
     UI->>H: POST /session/{id}/confirm
     H->>E: confirm()
+    E->>G: has_distress(question, lines)?
     E->>C: check_chain(question, lines)
     C-->>E: verdicts + first broken index
     E->>G: sanitize_message()
@@ -169,25 +184,29 @@ The tutor is a **pure finite state machine** ([app/coach.py](app/coach.py)) driv
 ```mermaid
 stateDiagram-v2
     [*] --> confirm: POST /session
-    confirm --> suspect: multi-line work with a broken line
-    confirm --> fix: single broken line / unfinished work
-    confirm --> prove: every line holds and ends solved
+    confirm --> suspect: 2+ lines and one breaks or is rounded
+    confirm --> fix: a single broken line / nothing broke but not solved yet
+    confirm --> prove: every line holds and ends solved (fresh twin)
+    confirm --> not_yet: distress phrase
 
     suspect --> fix: pick_right (level 0)
-    suspect --> fix: pick_wrong (starts at level 1)
+    suspect --> fix: pick_wrong / idk (level 1)
+    suspect --> not_yet: caps / distress
 
-    fix --> fix: idk (level +1) / bad (level +1 once allowance used)
-    fix --> fix: ok_line (valid line, level -1)
-    fix --> prove: ok_done (repaired line reaches the answer)
-    fix --> not_yet: level above 5 or 24 turns
+    fix --> fix: idk / tell_me (level +1), bad (level +1 once allowance used)
+    fix --> fix: ok_line (valid step, level -1)
+    fix --> prove: ok_done (repaired work reaches the answer)
+    fix --> not_yet: level above 5 / caps / distress
 
-    prove --> understood: twin_ok / ok_done on twin
-    prove --> prove: twin_fail (fresh twin, max 2)
-    prove --> not_yet: 2 twins failed or 24 turns
+    prove --> understood: twin_ok / ok_done on the twin
+    prove --> prove: twin_fail / idk (fresh twin while fewer than 2 used)
+    prove --> not_yet: second twin missed / caps / distress
 
     understood --> [*]: Mistake Card - understood
-    not_yet --> [*]: Mistake Card - practise this
+    not_yet --> [*]: Mistake Card - practise this (no card after distress)
 ```
+
+*Caps* means 24 coach turns (`coach.py`) or 60 requests in the session (`engine.py`). A distress phrase in any input ends the session at once. It shows the helpline instead of a card, and that check runs before any maths parsing.
 
 | Constant | Value | Where | Purpose |
 |---|---|---|---|
@@ -207,7 +226,7 @@ stateDiagram-v2
 
 A custom tokenizer and recursive-descent parser. It **never** calls `eval`, `sympify` or `parse_expr`.
 
-- School notation: `²`, `³`, `√`, `±`, `×`, `·`, `÷`, Unicode minus and dashes, implicit multiplication (`2x`, `(x+1)(x-2)`), and decimals turned into exact `Fraction`s.
+- School notation: superscript exponents (`x²`, `x³`, `x⁴`; higher ones are rejected with a clear message), `√`, `±`, `×`, `·`, `÷`, Unicode minus and dashes, implicit multiplication (`2x`, `(x+1)(x-2)`), and decimals turned into exact `Fraction`s.
 - Input limits block pathological input before any maths runs:
 
 | Limit | Value |
@@ -218,6 +237,8 @@ A custom tokenizer and recursive-descent parser. It **never** calls `eval`, `sym
 | Exponent | 4 |
 | Polynomial degree | 6 |
 | `±` per line | 2 |
+| Size of any constant, including nested powers | 400 digits |
+| Digits accepted | ASCII `0`–`9` only |
 
 ### Checker: [app/checker.py](app/checker.py)
 
@@ -250,7 +271,7 @@ A custom tokenizer and recursive-descent parser. It **never** calls `eval`, `sym
 | `lost_plus_minus` | Dropping the negative square root | `x² = 16 → x = 4` |
 | `none` | No classic trap detected | — |
 
-`twins.make()` builds a fresh equation with the **same trap**, whole-number roots and clean formatting. It's checked by the solver before use and avoids the original's roots.
+`twins.make()` builds a fresh equation with the **same trap**, whole-number roots and clean formatting. It's checked by the solver before use. No non-zero root may repeat a root of the original question or of the previous twin (zero is allowed, because `x = 0` is the point of the `divided_by_variable` trap).
 
 ### Guard: [app/guard.py](app/guard.py)
 
@@ -353,6 +374,7 @@ Ek Line/
 │   ├── test_api.py                    HTTP contract for both transports
 │   ├── test_audit_regressions.py      regressions from the full-stack audit
 │   ├── test_challenger_regressions.py adversarial regressions
+│   ├── test_hardening_regressions.py  parser limits, error mapping, twin roots, card copy, HTTP framing
 │   ├── fuzz_engine.py                 randomised engine fuzzing
 │   ├── walk.py                        scripted end-to-end walkthroughs
 │   └── e2e_browser.mjs                Playwright browser E2E (mobile 360×740 + desktop 1280×800)
@@ -373,10 +395,12 @@ flowchart LR
     main --> engine
     main --> reader
     main --> images
+    main --> mathparse
     main --> models
     server --> engine
     server --> images
     server --> reader
+    server --> mathparse
     server --> models
     engine --> coach
     engine --> checker
@@ -392,6 +416,7 @@ flowchart LR
     twins --> checker
     twins --> mathparse
     guard --> checker
+    guard --> mathparse
     messages --> models
     reader --> models
 ```
@@ -472,7 +497,7 @@ There is deliberately no Gemini adapter, because of under-18 usage terms.
 
 ```bash
 python -m compileall -q app eval tests     # syntax check
-python -m unittest discover -s tests -v    # 94 unit, contract and regression tests
+python -m unittest discover -s tests -v    # 117 unit, contract and regression tests
 python -m eval.run_eval                    # deterministic sample evaluation
 python -m tests.walk                       # scripted walkthroughs
 python -m tests.fuzz_engine 600 1          # randomised engine fuzzing
@@ -493,9 +518,10 @@ The browser suite covers 5 flows on a 360×740 phone and a 1280×800 desktop. Be
 |---|---|
 | Uploads | Magic-byte format checks; 8 MB per file; 20 MP pixel cap read from headers before decoding; 17 MB request cap; max 2 photos |
 | Photo privacy | RAM only; EXIF and metadata stripped (Pillow transpose + resize ≤ 1600 px + JPEG q85, or pure-Python chunk stripping); never written to disk |
-| Parsing | No `eval`; bounded tokenizer and parser; 1 MB JSON cap |
+| Parsing | No `eval`; bounded tokenizer and parser; 400-digit cap on every constant, so nested powers can't burn CPU or overflow floats; 1 MB JSON cap; inputs that are too large get a `422`, never a `500` |
 | Sessions | `secrets.token_urlsafe(16)` IDs, per-session `threading.Lock`, 30-minute TTL, 200-session cap, 60 requests per session |
-| HTTP | `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (camera on this site only), per-IP sliding-window rate limits |
+| HTTP | `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (camera on this site only), `Strict-Transport-Security` on Render, per-IP sliding-window rate limits; error pages (including `501`) are JSON with the same headers |
+| HTTP framing (stdlib server) | `Content-Length` together with `Transfer-Encoding` is rejected with `400`; a body the handler did not read closes the connection, so it can't be parsed as a second request; FastAPI mode runs the CPU-bound handlers in a threadpool so one slow check can't block the event loop |
 | Front end | `textContent` only (no `innerHTML` with user data) |
 | Learners | Leak guard on every message; distress detection with the Tele-MANAS (14416) helpline; no accounts, no database, no tracking |
 

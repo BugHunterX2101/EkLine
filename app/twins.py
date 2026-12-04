@@ -114,18 +114,29 @@ def make(
         r = random.Random()
 
     avoid_sol = _coerce_avoid(avoid_roots, var=var)
+    avoid = tuple(avoid_sol.roots) if avoid_sol is not None else ()
 
-    for attempt in range(300):
-        widen = 0 if attempt < 200 else 10
-        eq = _candidate(tag, r, var=var, widen=widen)
-        if not _is_clean_format(eq, var):
-            continue
-        branches = parse_line(eq, var=var)
-        s = solset(branches, var=var)
-        if not _is_whole_number_roots(s):
-            continue
-        if avoid_sol is not None and same_solset(s, avoid_sol):
-            continue
-        return eq
+    # Pass 1 (strict): no non-zero twin root may equal any avoided root, so a twin
+    # never repeats the original answer or the previous twin. Zero is exempt because
+    # it is structural for the divided_by_variable family (x^2 = kx).
+    # Pass 2 (fallback): only reject an identical solution set.
+    for strict in (True, False):
+        for attempt in range(300):
+            widen = 0 if attempt < 200 else 10
+            eq = _candidate(tag, r, var=var, widen=widen)
+            if not _is_clean_format(eq, var):
+                continue
+            branches = parse_line(eq, var=var)
+            s = solset(branches, var=var)
+            if not _is_whole_number_roots(s):
+                continue
+            if avoid_sol is not None and same_solset(s, avoid_sol):
+                continue
+            if strict and any(
+                abs(root) > 1e-9 and any(abs(root - a) < 1e-6 for a in avoid)
+                for root in s.roots
+            ):
+                continue
+            return eq
 
     raise RuntimeError(f"Failed to generate verified twin for tag={tag!r}")

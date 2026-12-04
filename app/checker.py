@@ -865,11 +865,15 @@ def solset(
     """Compute the complex solution set of parsed equation branches."""
     branch_list = _coerce_branches(branches, var=var, prev_lhs=prev_lhs)
     all_roots: list[complex] = []
-    for lhs, rhs in branch_list:
-        is_all, roots = _solve_branch(lhs, rhs)
-        if is_all:
-            return SolutionSet(is_all=True, roots=())
-        all_roots.extend(roots)
+    try:
+        for lhs, rhs in branch_list:
+            is_all, roots = _solve_branch(lhs, rhs)
+            if is_all:
+                return SolutionSet(is_all=True, roots=())
+            all_roots.extend(roots)
+    except (OverflowError, ZeroDivisionError) as exc:
+        # Float conversion of extreme coefficients; report as unreadable, never a 500
+        raise ParseError("Numbers in this line are too large to check") from exc
     return SolutionSet(is_all=False, roots=_dedup_roots(all_roots))
 
 
@@ -1137,7 +1141,7 @@ def _eval_branch_sides(
         if abs(lc.imag) > 1e-9 or abs(rc.imag) > 1e-9:
             return None
         return lc.real, rc.real
-    except (ZeroDivisionError, ParseError):
+    except (ZeroDivisionError, OverflowError, ParseError):
         return None
 
 
@@ -1158,7 +1162,7 @@ def eval_lhs(
                 return lv
             lc = eval_complex(branches[0][0], complex(float(val)))
             return lc.real if abs(lc.imag) < 1e-9 else None
-        except (ZeroDivisionError, ParseError):
+        except (ZeroDivisionError, OverflowError, ParseError):
             return None
     sides = _eval_branch_sides(branches[0][0], branches[0][1], int(val))
     return sides[0] if sides is not None else None
@@ -1255,10 +1259,13 @@ def break_test(
 def parse_probe_number(text: str) -> Fraction | float:
     """Parse a student's numeric probe answer safely without eval."""
     node = parse_expr(text, var="__no_var__")
-    exact = eval_const_fraction(node)
-    if exact is not None:
-        return exact
-    val = eval_const_complex(node)
+    try:
+        exact = eval_const_fraction(node)
+        if exact is not None:
+            return exact
+        val = eval_const_complex(node)
+    except (OverflowError, ZeroDivisionError) as exc:
+        raise ParseError("That number is too large") from exc
     if abs(val.imag) > 1e-9:
         raise ParseError("Expected a real number")
     return val.real
@@ -1272,4 +1279,7 @@ def same_number(user_text: str, expected: Fraction | float | complex, tol: float
         return False
     if isinstance(val, Fraction) and isinstance(expected, Fraction):
         return val == expected
-    return abs(complex(float(val)) - complex(expected)) <= tol
+    try:
+        return abs(complex(float(val)) - complex(expected)) <= tol
+    except OverflowError:
+        return False

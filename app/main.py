@@ -8,6 +8,7 @@ from typing import Any
 from app import reader as reader_mod
 from app.engine import TurnError
 from app.images import ImageError
+from app.mathparse import ParseError
 from app.models import ModelValidationError
 from app.reader import Reader, ReaderError
 from app.server import (
@@ -31,11 +32,13 @@ from app.server import (
 try:
     from fastapi import FastAPI, Request, Response
     from fastapi.responses import JSONResponse
+    from starlette.concurrency import run_in_threadpool
 except ImportError:  # pragma: no cover - stdlib-only mode
     FastAPI = None  # type: ignore[assignment,misc]
     Request = Any  # type: ignore[assignment,misc]
     Response = Any  # type: ignore[assignment,misc]
     JSONResponse = None  # type: ignore[assignment,misc]
+    run_in_threadpool = None  # type: ignore[assignment]
 
 
 async def _read_stream_capped(request: Request, limit: int) -> bytes:
@@ -105,6 +108,10 @@ def create_app(reader: Reader | None = None) -> Any:
     async def _on_model_error(_req: Request, exc: ModelValidationError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
+    @app.exception_handler(ParseError)
+    async def _on_parse_error(_req: Request, exc: ParseError) -> JSONResponse:
+        return JSONResponse({"detail": f"I cannot read that: {exc}"}, status_code=422)
+
     @app.exception_handler(Exception)
     async def _on_unexpected_error(_req: Request, _exc: Exception) -> JSONResponse:
         return JSONResponse(
@@ -150,24 +157,27 @@ def create_app(reader: Reader | None = None) -> Any:
         ctype = request.headers.get("content-type", "")
         direct_ip = request.client.host if request.client else "unknown"
         client_ip = extract_client_ip(request.headers, direct_ip)
-        view = handle_session_start(ctype, raw_body, active_reader, client_ip=client_ip)
+        # Photo decoding and live vision reads block for seconds; keep the event loop free
+        view = await run_in_threadpool(
+            handle_session_start, ctype, raw_body, active_reader, client_ip
+        )
         return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
     @app.post("/session/{session_id}/confirm")
     async def post_confirm(session_id: str, request: Request) -> JSONResponse:
         raw_body = await _read_stream_capped(request, MAX_JSON_BYTES)
-        view = handle_confirm(session_id, raw_body)
+        view = await run_in_threadpool(handle_confirm, session_id, raw_body)
         return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
     @app.post("/session/{session_id}/turn")
     async def post_turn(session_id: str, request: Request) -> JSONResponse:
         raw_body = await _read_stream_capped(request, MAX_JSON_BYTES)
-        view = handle_turn(session_id, raw_body)
+        view = await run_in_threadpool(handle_turn, session_id, raw_body)
         return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
     @app.get("/session/{session_id}/card")
     async def get_card(session_id: str) -> JSONResponse:
-        view = handle_card(session_id)
+        view = await run_in_threadpool(handle_card, session_id)
         return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
     return app

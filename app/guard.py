@@ -7,6 +7,7 @@ from fractions import Fraction
 from typing import Any, Iterable
 
 from app.checker import SolutionSet
+from app.mathparse import _REPLACEMENTS as _PARSER_REPLACEMENTS
 
 _DISTRESS_PATTERNS = (
     re.compile(r"\bkill(?:ing)?\s+my\s*self\b"),
@@ -66,18 +67,9 @@ _SPOILER_PHRASE_PATTERNS = (
     re.compile(r"\bcorrect(?:ed)?\s+line\s+is\b", re.IGNORECASE),
 )
 
-_MATH_NORM = (
-    ("\u2212", "-"),
-    ("\u2013", "-"),
-    ("\u2014", "-"),
-    ("\u00d7", "*"),
-    ("\u00b7", "*"),
-    ("\u00f7", "/"),
-    ("\u00b2", "^2"),
-    ("\u00b3", "^3"),
-    ("\u2074", "^4"),
-    ("**", "^"),
-)
+# Same symbol normalisation as the parser (minus the sqrt spelling), so the
+# guard and the checker always agree on what a line says.
+_MATH_NORM = tuple(pair for pair in _PARSER_REPLACEMENTS if pair[0] != "√")
 
 
 def _norm_math(text: str) -> str:

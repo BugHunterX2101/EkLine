@@ -31,6 +31,10 @@ TEMPLATES: dict[str, dict[Language, str]] = {
         "en": "Every line so far holds. Write your next step.",
         "hinglish": "Ab tak ki saari lines sahi hain. Agla step likho.",
     },
+    "unfinished_unchecked": {
+        "en": "I could not read some of your working as maths, so I have not checked it. Nothing I could read breaks. Rewrite that part or write your next step.",
+        "hinglish": "Tumhare kaam ka kuch hissa main maths ki tarah padh nahi paaya, isliye use check nahi kiya. Jo padh paaya usmein koi galti nahi hai. Woh hissa dobara likho ya agla step likho.",
+    },
     "substitute": {
         "en": "Your line says {var} = {value} works. Put {value} into the left side of {prev_line} — what do you get?",
         "hinglish": "Tumhari line kehti hai {var} = {value} sahi hai. {prev_line} ke left side mein {value} rakho — kya aaya?",
@@ -110,6 +114,10 @@ TEMPLATES: dict[str, dict[Language, str]] = {
     "prove_enter_from_correct": {
         "en": "Every step in your work holds! Now try a fresh question: {twin} — write your first step.",
         "hinglish": "Tumhara poora kaam sahi hai! Ab ek naya sawaal try karo: {twin} — pehla step likho.",
+    },
+    "prove_enter_from_correct_unchecked": {
+        "en": "Your answer is right. I skipped the part I could not read as maths. Now try a fresh question: {twin} — write your first step.",
+        "hinglish": "Tumhara answer sahi hai. Jo hissa maths ki tarah padh nahi paaya, use chhod diya. Ab ek naya sawaal try karo: {twin} — pehla step likho.",
     },
     "prove_ok_line": {
         "en": "That step holds. Write your next line.",
@@ -252,7 +260,7 @@ PICTURE: dict[str, dict[Language, tuple[str, str]]] = {
     },
     "lost_plus_minus": {
         "en": (
-            "On a number line, two opposite numbers sit the same distance from zero when squared, so write both in your line.",
+            "On a number line, two opposite numbers sit the same distance from zero, so they have the same square; write both in your line.",
             "Both a positive number and its negative opposite give the same square, so write both with ± or 'or'.",
         ),
         "hinglish": (
@@ -365,12 +373,12 @@ CARD: dict[str, dict[str, dict[Language, str]]] = {
     },
     "ask_teacher_by_tag": {
         "square_over_sum": {
-            "en": "Why are there two middle rectangles when expanding (x + a)^2?",
-            "hinglish": "(x + a)^2 expand karte waqt beech mein do rectangles kyun aate hain?",
+            "en": "Why are there two middle rectangles when expanding ({var} + a)^2?",
+            "hinglish": "({var} + a)^2 expand karte waqt beech mein do rectangles kyun aate hain?",
         },
         "divided_by_variable": {
-            "en": "Why do we lose a solution when we divide both sides by x?",
-            "hinglish": "Dono taraf x se divide karne par ek solution kyun chhoot jaata hai?",
+            "en": "Why do we lose a solution when we divide both sides by {var}?",
+            "hinglish": "Dono taraf {var} se divide karne par ek solution kyun chhoot jaata hai?",
         },
         "factor_sign": {
             "en": "How do I keep track of the sign inside the second bracket when factoring by grouping?",
@@ -435,6 +443,7 @@ def build_card(
     fixed: bool,
     solved_twin: bool,
     looked_back: bool,
+    var: str = "x",
 ) -> CardOut:
     """Build a Mistake Card whose can_do claims ONLY observed student actions."""
     lang: Language = "hinglish" if language == "hinglish" else "en"
@@ -459,7 +468,11 @@ def build_card(
                 actions.append("apna likha hua kaam check karna")
         can_do = ", ".join(actions).capitalize() + "."
         if status == "understood":
-            not_yet = "Kuch nahi — tumne dono sawaal sahi hal kiye."
+            not_yet = (
+                "Kuch nahi — tumne dono sawaal sahi hal kiye."
+                if all_correct
+                else "Abhi kuch nahi — tumne apna step sudhaara aur naya sawaal khud hal kiya."
+            )
             ask_teacher = (
                 "Kya main aise hi alag-alag coefficients wale sawal aur practice kar sakta hoon?"
                 if all_correct
@@ -487,7 +500,11 @@ def build_card(
                 actions.append("check your written working")
         can_do = ", ".join(actions).capitalize() + "."
         if status == "understood":
-            not_yet = "None — you solved both cleanly."
+            not_yet = (
+                "None — you solved both cleanly."
+                if all_correct
+                else "Nothing for now — you fixed your step and solved a fresh one on your own."
+            )
             ask_teacher = (
                 "Can I try mixed practice with harder coefficients next?"
                 if all_correct
@@ -501,6 +518,6 @@ def build_card(
         status=status,
         can_do=can_do,
         not_yet=not_yet,
-        ask_teacher=ask_teacher,
+        ask_teacher=ask_teacher.replace("{var}", var),
         try_next=try_next,
     )

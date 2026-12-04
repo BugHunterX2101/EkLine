@@ -297,6 +297,7 @@ def _build_card(session: Session) -> CardOut:
         fixed=session.fixed,
         solved_twin=session.solved_twin,
         looked_back=session.looked_back,
+        var=session.var,
     )
 
 
@@ -644,7 +645,7 @@ def confirm(session_id: str, data: ConfirmIn) -> View:
         try:
             q_branches = parse_line(question, var=var)
             q_sol = solset(q_branches, var=var)
-        except ParseError as exc:
+        except (ParseError, ArithmeticError) as exc:
             raise TurnError(422, f"I cannot check this question yet: {exc}") from exc
 
         if q_sol.is_all:
@@ -658,7 +659,10 @@ def confirm(session_id: str, data: ConfirmIn) -> View:
                 "I cannot check this question yet: there is no variable to solve for.",
             )
 
-        chain = check_chain(question, clean_lines, var=var)
+        try:
+            chain = check_chain(question, clean_lines, var=var)
+        except (ParseError, ArithmeticError) as exc:
+            raise TurnError(422, f"I cannot check this question yet: {exc}") from exc
 
         sess.question = question
         sess.lines = clean_lines
@@ -688,6 +692,8 @@ def confirm(session_id: str, data: ConfirmIn) -> View:
             sess.marks = {
                 str(i): v for i, v in enumerate(chain.verdicts) if v == "holds"
             }
+            # Be honest when a line could not be parsed: never claim it "holds".
+            any_unchecked = "unchecked" in chain.verdicts
             if is_complete:
                 sess.all_correct = True
                 sess.coach = CoachState(phase="prove", level=0, tries=0, turns=0, twins=0)
@@ -695,7 +701,9 @@ def confirm(session_id: str, data: ConfirmIn) -> View:
                 sess.twin_lines = []
                 sess.twin_marks = {}
                 raw_msg = messages.say(
-                    "prove_enter_from_correct",
+                    "prove_enter_from_correct_unchecked"
+                    if any_unchecked
+                    else "prove_enter_from_correct",
                     sess.language,
                     twin=sess.twin,
                 )
@@ -703,10 +711,11 @@ def confirm(session_id: str, data: ConfirmIn) -> View:
             else:
                 sess.broken = ""
                 sess.coach = CoachState(phase="fix", level=0, tries=0, turns=0, twins=0)
+                key = "unfinished_unchecked" if any_unchecked else "unfinished"
                 sess.message = _safe_msg(
                     sess,
-                    messages.say("unfinished", sess.language),
-                    messages.say("unfinished", sess.language),
+                    messages.say(key, sess.language),
+                    messages.say(key, sess.language),
                 )
             return _project_view(sess)
 
@@ -791,16 +800,20 @@ def turn(session_id: str, data: TurnIn) -> View:
 
         sess.requests += 1
 
-        if kind == "tap":
-            _handle_tap(sess, data.value)
-        elif kind == "number":
-            _handle_number(sess, data.value)
-        elif kind == "line":
-            _handle_line(sess, data.value)
-        elif kind in ("idk", "tell_me"):
-            _handle_help_request(sess, kind)
-        else:  # pragma: no cover
-            raise TurnError(422, f"Unsupported turn kind: {kind!r}")
+        try:
+            if kind == "tap":
+                _handle_tap(sess, data.value)
+            elif kind == "number":
+                _handle_number(sess, data.value)
+            elif kind == "line":
+                _handle_line(sess, data.value)
+            elif kind in ("idk", "tell_me"):
+                _handle_help_request(sess, kind)
+            else:  # pragma: no cover
+                raise TurnError(422, f"Unsupported turn kind: {kind!r}")
+        except (ParseError, ArithmeticError) as exc:
+            # Last-resort mapping: a maths edge case must never surface as a 500
+            raise TurnError(422, f"I cannot check that yet: {exc}") from exc
 
         # Enforce end-of-session card or request cap
         if sess.coach.phase == "understood":
@@ -816,7 +829,8 @@ def turn(session_id: str, data: TurnIn) -> View:
 
 def _handle_tap(session: Session, value: str) -> None:
     raw = value.strip()
-    if not raw.isdigit():
+    # ASCII digits only: str.isdigit() also accepts '²' or '٣', which int() rejects
+    if not re.fullmatch(r"[0-9]{1,3}", raw):
         raise TurnError(422, "Invalid line index.")
     idx = int(raw)
     if idx < 0 or idx >= len(session.lines):

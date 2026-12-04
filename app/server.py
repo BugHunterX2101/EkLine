@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from http import HTTPStatus
 import re
 import threading
 import time
@@ -16,6 +17,7 @@ from typing import Any, Mapping
 from app import engine, images, reader as reader_mod
 from app.engine import TurnError
 from app.images import ImageError
+from app.mathparse import ParseError
 from app.models import ConfirmIn, ModelValidationError, ReadResult, TurnIn
 from app.reader import FakeReader, Reader, ReaderError
 
@@ -44,6 +46,10 @@ SECURITY_HEADERS: dict[str, str] = {
     "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
     "X-Permitted-Cross-Domain-Policies": "none",
 }
+
+if (os.getenv("RENDER") or "").strip().lower() in ("1", "true", "yes", "on"):
+    # Hosted behind HTTPS only; browsers ignore HSTS on plain-HTTP localhost anyway
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
 
 _CONTENT_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -268,13 +274,13 @@ def handle_session_start(
     if engine.active_session_count() >= engine.MAX_SESSIONS:
         raise TurnError(429, "Too many active sessions. Please wait and try again.")
 
-    prepared_jpegs = [images.prepare(raw) for raw in raw_photos]
-
     if sample:
+        # A sample page never reads uploaded photos, so they are not decoded at all
         if sample not in reader_mod.SAMPLE_FILES:
             raise TurnError(422, f"Unknown sample page: {sample!r}.")
         read_result = FakeReader(sample=sample).read([])
-    elif prepared_jpegs:
+    elif raw_photos:
+        # Rate-limit before decoding so rejected requests never pay for Pillow work
         is_live_reader = reader_name(active_reader) != "fake"
         default_photo_limit = 15 if is_live_reader else 0
         photo_limit = _int_env("PHOTO_RATE_LIMIT", default_photo_limit)
@@ -283,6 +289,7 @@ def handle_session_start(
                 429,
                 "Too many photo reads right now. Please wait a bit or type the lines instead.",
             )
+        prepared_jpegs = [images.prepare(raw) for raw in raw_photos]
         read_result = active_reader.read(prepared_jpegs)
     else:
         read_result = ReadResult(question="", lines=[], readable=True)
@@ -395,6 +402,11 @@ class EkLineRequestHandler(BaseHTTPRequestHandler):
         te = (self.headers.get("Transfer-Encoding") or "").lower()
         cl_header = self.headers.get("Content-Length")
 
+        if cl_header is not None and te:
+            # RFC 9112 §6.1: both headers together is a request-smuggling signal
+            self.close_connection = True
+            raise HttpError(400, "Send either Content-Length or Transfer-Encoding, not both.")
+
         if cl_header is not None:
             try:
                 content_length = int(cl_header.strip())
@@ -417,6 +429,7 @@ class EkLineRequestHandler(BaseHTTPRequestHandler):
                 if len(buf) > limit:  # pragma: no cover
                     self.close_connection = True
                     raise HttpError(413, "Request body exceeds size limit.")
+            self._body_consumed = True
             return bytes(buf)
 
         if "chunked" in te:
@@ -458,11 +471,46 @@ class EkLineRequestHandler(BaseHTTPRequestHandler):
                 if crlf not in (b"\r\n", b"\n"):
                     self.close_connection = True
                     raise HttpError(400, "Invalid chunk terminator.")
+            self._body_consumed = True
             return bytes(buf)
 
+        if te:
+            # Only chunked framing is understood; anything else cannot be delimited
+            self.close_connection = True
+            raise HttpError(501, "Unsupported Transfer-Encoding.")
+
+        self._body_consumed = True
         return b""
 
+    def _declares_body(self) -> bool:
+        cl = (self.headers.get("Content-Length") or "").strip()
+        te = (self.headers.get("Transfer-Encoding") or "").strip()
+        return bool(te) or (cl not in ("", "0"))
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Framework-level errors (400/414/431/501) as JSON with security headers."""
+        self.close_connection = True
+        try:
+            phrase = HTTPStatus(code).phrase
+        except ValueError:
+            phrase = "Error"
+        detail = message or phrase
+        if code in (204, 304) or code < 200:  # pragma: no cover - never sent by us
+            super().send_error(code, message, explain)
+            return
+        self._send_error_json(code, detail)
+
     def _run_guarded(self, fn: Any) -> None:
+        self._body_consumed = False
+        try:
+            self._run_guarded_inner(fn)
+        finally:
+            # An unread body would be parsed as the next request on a keep-alive
+            # connection (request desync), so drop the connection instead.
+            if not self._body_consumed and self._declares_body():
+                self.close_connection = True
+
+    def _run_guarded_inner(self, fn: Any) -> None:
         try:
             fn()
         except HttpError as exc:
@@ -475,6 +523,8 @@ class EkLineRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(exc.status_code, exc.message)
         except ModelValidationError as exc:
             self._send_error_json(422, str(exc))
+        except ParseError as exc:
+            self._send_error_json(422, f"I cannot read that: {exc}")
         except Exception:
             self._send_error_json(500, "Internal server error.")
 

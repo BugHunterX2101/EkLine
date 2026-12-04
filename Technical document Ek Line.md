@@ -520,9 +520,9 @@ Request: `{"kind": "line", "value": "(x-5)(x+2"}`. The reply has status 422.
 
 ```json
 {"status": "not_yet",
- "can_do": "fix a step with help.",
+ "can_do": "Fix a step with guidance.",
  "not_yet": "Still shaky: expanding a squared bracket.",
- "ask_teacher": "Why are there two middle rectangles?",
+ "ask_teacher": "Why are there two middle rectangles when expanding (x + a)^2?",
  "try_next": "(x+7)^2=256"}
 ```
 
