@@ -4,13 +4,23 @@
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
+// One live MediaQueryList, created lazily. `.matches` tracks OS changes automatically,
+// so per-frame checks no longer allocate and evaluate a fresh query each call.
+let reducedMotionMql = null;
+
 export function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(REDUCED_MOTION_QUERY).matches
-  );
+  if (reducedMotionMql === null) {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    reducedMotionMql = window.matchMedia(REDUCED_MOTION_QUERY);
+  }
+  return reducedMotionMql.matches;
 }
+
+// Ambient backdrop is slow-moving decoration: cap its redraws so it stops competing
+// with input handling and glass-panel compositing. Short-lived pulses still get full rate.
+const AMBIENT_FRAME_INTERVAL_MS = 1000 / 30;
 
 function readThemePalette() {
   const styles = getComputedStyle(document.documentElement);
@@ -558,11 +568,15 @@ export class AlgebraScene3D {
     this.dragDist = 0;
     this.activePointerId = null;
     this.lastPointer = { x: 0, y: 0 };
+    this.lastMoveTime = 0;
+    this.lastRippleEmitTime = 0;
     this.time = 0;
     this.width = 400;
     this.height = 340;
     this.dpr = 1;
     this.palette = readThemePalette();
+    this.rgbs = this._buildRgbs(this.palette);
+    this._cursor = "";
 
     this._onResize = () => this.resize();
     this._onPointerDown = (e) => this.handlePointerDown(e);
@@ -572,9 +586,7 @@ export class AlgebraScene3D {
       this.pointerLocal = null;
       this.hoverOffsetX = 0;
       this.hoverOffsetY = 0;
-      if (this.canvas) {
-        this.canvas.style.cursor = "";
-      }
+      this._setCursor("");
     };
     this._onWheel = (e) => this.handleWheel(e);
     this._onDblClick = () => this.resetView();
@@ -591,6 +603,23 @@ export class AlgebraScene3D {
       this.resize();
       this.drawFrame(0);
     }
+  }
+
+  _buildRgbs(p) {
+    return {
+      primary: hexToRgb(p.primary),
+      accent: hexToRgb(p.accent),
+      warning: hexToRgb(p.warning),
+      success: hexToRgb(p.success),
+      fg: hexToRgb(p.fg),
+    };
+  }
+
+  // Writing style.cursor every frame invalidates style; only touch it on change.
+  _setCursor(value) {
+    if (!this.canvas || this._cursor === value) return;
+    this._cursor = value;
+    this.canvas.style.cursor = value;
   }
 
   bindEvents() {
@@ -632,7 +661,7 @@ export class AlgebraScene3D {
   }
 
   emitRipple(clientX = null, clientY = null) {
-    if (!this.canvas) return;
+    if (!this.canvas || !this.enabled || prefersReducedMotion() || !this.running) return;
     let rx = this.width * 0.5;
     let ry = this.height * 0.5;
     if (clientX !== null && clientY !== null) {
@@ -642,6 +671,7 @@ export class AlgebraScene3D {
         ry = clientY - rect.top;
       }
     }
+    this.lastRippleEmitTime = performance.now();
     this.ripples.push({ x: rx, y: ry, life: 0, maxLife: 0.85 });
     if (this.ripples.length > 5) {
       this.ripples.shift();
@@ -653,6 +683,9 @@ export class AlgebraScene3D {
     this.dragDist = 0;
     this.activePointerId = e.pointerId;
     this.lastPointer = { x: e.clientX, y: e.clientY };
+    this.lastMoveTime = performance.now();
+    this.velX = 0;
+    this.velY = 0;
     this.canvas.classList.add("is-dragging");
     if (typeof this.canvas.setPointerCapture === "function") {
       try {
@@ -666,14 +699,19 @@ export class AlgebraScene3D {
   handlePointerMove(e) {
     if (!this.canvas) return;
     if (this.dragging && (this.activePointerId === null || e.pointerId === this.activePointerId)) {
+      const now = performance.now();
+      const moveDt = Math.max(0.004, Math.min(0.06, (now - (this.lastMoveTime || now)) / 1000));
+      this.lastMoveTime = now;
       const dx = e.clientX - this.lastPointer.x;
       const dy = e.clientY - this.lastPointer.y;
       this.dragDist += Math.hypot(dx, dy);
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.targetRotY += dx * 0.011;
       this.targetRotX = Math.max(-0.95, Math.min(1.12, this.targetRotX + dy * 0.008));
-      this.velY = dx * 0.0022;
-      this.velX = dy * 0.0014;
+      const instVelY = Math.max(-3.0, Math.min(3.0, (dx * 0.0022) / moveDt));
+      const instVelX = Math.max(-2.0, Math.min(2.0, (dy * 0.0014) / moveDt));
+      this.velY = this.velY * 0.35 + instVelY * 0.65;
+      this.velX = this.velX * 0.35 + instVelX * 0.65;
       if (!this.running) {
         this.rotX = this.targetRotX;
         this.rotY = this.targetRotY;
@@ -682,7 +720,9 @@ export class AlgebraScene3D {
       return;
     }
 
-    if (!this.enabled || prefersReducedMotion() || e.pointerType === "touch") return;
+    // Hover parallax/hotspots only render while animating; skip the layout read otherwise
+    // (this listener is on window, so it fires for every move anywhere on the page).
+    if (!this.running || !this.enabled || prefersReducedMotion() || e.pointerType === "touch") return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const lx = e.clientX - rect.left;
@@ -719,13 +759,19 @@ export class AlgebraScene3D {
       }
     }
     const wasTap = this.dragDist < 6;
+    // Held still before releasing: no fling from stale velocity of an earlier flick.
+    if (performance.now() - this.lastMoveTime > 80) {
+      this.velX = 0;
+      this.velY = 0;
+    }
     this.dragging = false;
     this.activePointerId = null;
     this.canvas.classList.remove("is-dragging");
     if (wasTap && e) {
       this.emitRipple(e.clientX, e.clientY);
-      this.velY += 0.032;
-      if (!this.running) {
+      if (this.running && this.enabled && !prefersReducedMotion()) {
+        this.velY = Math.max(-2.2, Math.min(2.2, this.velY + 1.1));
+      } else {
         this.drawFrame(0);
       }
     }
@@ -738,13 +784,21 @@ export class AlgebraScene3D {
   }
 
   setEquation(eqText, mode = "custom") {
+    const nextEq = String(eqText || "").trim();
+    const eqChanged = nextEq !== this.customEquation || mode !== this.equationMode;
     this.equationMode = mode;
-    this.customEquation = String(eqText || "").trim();
+    this.customEquation = nextEq;
     const parsed = parseEquationMeta(this.customEquation || MODE_EQUATIONS.aarav);
     this.eqMeta = parsed;
-    this.velY += 0.045;
-    this.emitRipple();
+    if (eqChanged && this.running && this.enabled && !prefersReducedMotion()) {
+      this.velY = Math.max(-1.6, Math.min(1.35, Math.max(this.velY, 0.9)));
+      if ((parsed.valid || mode !== "custom") && performance.now() - this.lastRippleEmitTime >= 250) {
+        this.emitRipple();
+      }
+    }
     if (!this.running || prefersReducedMotion()) {
+      this.velX = 0;
+      this.velY = 0;
       this.animMeta = {
         a: parsed.a,
         b: parsed.b,
@@ -798,7 +852,7 @@ export class AlgebraScene3D {
     this.targetRotY = -0.58;
     this.targetZoom = 1.0;
     this.velX = 0;
-    this.velY = 0.04;
+    this.velY = this.running && this.enabled && !prefersReducedMotion() ? 1.1 : 0;
     this.emitRipple();
     if (!this.running) {
       this.rotX = this.targetRotX;
@@ -818,6 +872,7 @@ export class AlgebraScene3D {
 
   refreshTheme() {
     this.palette = readThemePalette();
+    this.rgbs = this._buildRgbs(this.palette);
     if (!this.running) {
       this.drawFrame(0);
     }
@@ -857,7 +912,7 @@ export class AlgebraScene3D {
     let last = performance.now();
     const tick = (now) => {
       if (!this.running) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
       last = now;
       this.drawFrame(dt);
       this.rafId = requestAnimationFrame(tick);
@@ -876,26 +931,33 @@ export class AlgebraScene3D {
   drawFrame(dt) {
     const ctx = this.ctx;
     if (!ctx) return;
-    this.time += dt;
+    const safeDt = Math.max(0, dt);
+    this.time += safeDt;
 
-    if (!this.dragging && this.enabled && !prefersReducedMotion()) {
+    if (safeDt > 0 && !this.dragging && this.enabled && !prefersReducedMotion()) {
       const spinSpeed = this.autoSpin ? 0.26 : 0;
-      this.targetRotY += dt * spinSpeed + this.velY;
-      this.targetRotX = Math.max(-0.95, Math.min(1.12, this.targetRotX + this.velX));
-      this.velX *= 0.92;
-      this.velY *= 0.92;
+      this.targetRotY += safeDt * (spinSpeed + this.velY);
+      this.targetRotX = Math.max(-0.95, Math.min(1.12, this.targetRotX + safeDt * this.velX));
+      const decay = Math.exp(-5.0 * safeDt);
+      this.velX *= decay;
+      this.velY *= decay;
+      if (Math.abs(this.velX) < 1e-4) this.velX = 0;
+      if (Math.abs(this.velY) < 1e-4) this.velY = 0;
     }
 
-    const lerpRate = dt > 0 ? Math.min(1, dt * 8) : 1;
+    // Direct manipulation must track the finger/cursor (~25ms time constant); the gentler
+    // 8/s easing (~125ms trail) is kept for auto-spin, flings, hover tilt and resets.
+    const lerpRate = safeDt > 0 ? 1 - Math.exp(-8 * safeDt) : 1;
+    const rotLerp = this.dragging && safeDt > 0 ? 1 - Math.exp(-40 * safeDt) : lerpRate;
     const effTargetX = Math.max(-0.95, Math.min(1.12, this.targetRotX + this.hoverOffsetX));
     const effTargetY = this.targetRotY + this.hoverOffsetY;
-    this.rotX += (effTargetX - this.rotX) * lerpRate;
-    this.rotY += (effTargetY - this.rotY) * lerpRate;
+    this.rotX += (effTargetX - this.rotX) * rotLerp;
+    this.rotY += (effTargetY - this.rotY) * rotLerp;
     this.zoom += (this.targetZoom - this.zoom) * lerpRate;
 
     // Smoothly morph equation coefficients
     const meta = this.eqMeta || parseEquationMeta(MODE_EQUATIONS.aarav);
-    const morphRate = dt > 0 && this.enabled && !prefersReducedMotion() ? Math.min(1, dt * 6.5) : 1;
+    const morphRate = safeDt > 0 && this.enabled && !prefersReducedMotion() ? 1 - Math.exp(-6.5 * safeDt) : 1;
     this.animMeta.a += (meta.a - this.animMeta.a) * morphRate;
     this.animMeta.b += (meta.b - this.animMeta.b) * morphRate;
     this.animMeta.c += (meta.c - this.animMeta.c) * morphRate;
@@ -903,11 +965,15 @@ export class AlgebraScene3D {
     this.animMeta.vertexY += (meta.vertexY - this.animMeta.vertexY) * morphRate;
 
     // Advance click ripples
-    for (let i = this.ripples.length - 1; i >= 0; i--) {
-      this.ripples[i].life += dt > 0 ? dt : 0.016;
-      if (this.ripples[i].life >= this.ripples[i].maxLife) {
-        this.ripples.splice(i, 1);
+    if (safeDt > 0) {
+      for (let i = this.ripples.length - 1; i >= 0; i--) {
+        this.ripples[i].life += safeDt;
+        if (this.ripples[i].life >= this.ripples[i].maxLife) {
+          this.ripples.splice(i, 1);
+        }
       }
+    } else if (!this.running) {
+      this.ripples.length = 0;
     }
 
     const w = this.width;
@@ -920,11 +986,13 @@ export class AlgebraScene3D {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const primaryRgb = hexToRgb(p.primary);
-    const accentRgb = hexToRgb(p.accent);
-    const warningRgb = hexToRgb(p.warning);
-    const successRgb = hexToRgb(p.success);
-    const fgRgb = hexToRgb(p.fg);
+    const {
+      primary: primaryRgb,
+      accent: accentRgb,
+      warning: warningRgb,
+      success: successRgb,
+      fg: fgRgb,
+    } = this.rgbs;
 
     // Subtle radial ambient depth glow
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, 10, w * 0.5, h * 0.5, w * 0.56);
@@ -1277,8 +1345,8 @@ export class AlgebraScene3D {
         ctx.restore();
       }
     }
-    if (!this.dragging && this.canvas) {
-      this.canvas.style.cursor = activeSpot ? "pointer" : "";
+    if (!this.dragging) {
+      this._setCursor(activeSpot ? "pointer" : "");
     }
 
     // Interactive click/tap ripples on hero canvas
@@ -1382,6 +1450,11 @@ const ICO_GEO = buildIcosahedronGeometry();
 const OCTA_GEO = buildOctahedronGeometry();
 
 const GLYPH_POOL = ["x²", "Δ", "±", "√", "α", "β", "=", "+", "−", "(x)"];
+// Pre-built canvas font strings for ambient glyph sizes 10..16px.
+const GLYPH_FONTS = Array.from(
+  { length: 17 },
+  (_, size) => `700 ${size}px ui-monospace, "Cascadia Mono", Consolas, monospace`
+);
 
 export class AmbientField3D {
   constructor(canvas) {
@@ -1403,6 +1476,8 @@ export class AmbientField3D {
     this.intensity = "rich"; // rich | subtle
     this.sceneMode = "aarav"; // aarav | meena | correct | custom
     this.phase = "start"; // start | confirm | suspect | fix | prove | understood | not_yet
+    this.focusMode = false; // true during coaching phases: hold still between state changes
+    this._dirty = true;
     this.eqMeta = parseEquationMeta(MODE_EQUATIONS.aarav);
     this.dynamicChips = [...this.eqMeta.chips];
 
@@ -1455,6 +1530,9 @@ export class AmbientField3D {
     };
     this._onPointerDown = (e) => {
       if (!this.enabled || prefersReducedMotion() || this.bgStyle === "quiet") return;
+      // Coaching screens: the pressed control gives its own feedback; a page-wide ripple
+      // per click would pull the eye away from the working and redraw the full backdrop.
+      if (this.focusMode) return;
       if (typeof e.button === "number" && e.button !== 0) return;
       this.triggerPulse(0.55, e.clientX, e.clientY);
     };
@@ -1499,9 +1577,7 @@ export class AmbientField3D {
   refreshTheme() {
     this.palette = readThemePalette();
     this.paletteRgbs = this._buildPaletteRgbs(this.palette);
-    if (!this.running && this.enabled && this.bgStyle !== "quiet") {
-      this.drawFrame(0);
-    }
+    this._invalidate();
   }
 
   setBgStyle(style) {
@@ -1517,6 +1593,8 @@ export class AmbientField3D {
       if (this.enabled && !prefersReducedMotion()) {
         if (!this.running) {
           this.start();
+        } else {
+          this._invalidate();
         }
       } else if (this.enabled) {
         this.drawFrame(0);
@@ -1527,13 +1605,13 @@ export class AmbientField3D {
   setTimeMood(mood) {
     if (mood === "morning" || mood === "afternoon" || mood === "evening") {
       this.timeMood = mood;
-      if (!this.running && this.enabled && this.bgStyle !== "quiet") this.drawFrame(0);
+      this._invalidate();
     }
   }
 
   setIntensity(intensity) {
     this.intensity = intensity === "subtle" ? "subtle" : "rich";
-    if (!this.running && this.enabled && this.bgStyle !== "quiet") this.drawFrame(0);
+    this._invalidate();
   }
 
   setSceneMode(mode) {
@@ -1549,22 +1627,26 @@ export class AmbientField3D {
     const pool = revealRoots ? meta.chips : meta.safeChips;
     this.dynamicChips =
       meta.valid && Array.isArray(pool) && pool.length > 0 ? pool : ["x²", "Δ", "±"];
-    if (!this.running && this.enabled && this.bgStyle !== "quiet") {
-      this.drawFrame(0);
-    }
+    this._invalidate();
   }
 
   setPhase(phase) {
     this.phase = phase || "start";
-    if (!this.running && this.enabled && this.bgStyle !== "quiet") this.drawFrame(0);
+    const wasFocus = this.focusMode;
+    this.focusMode = this.phase !== "start";
+    this._invalidate();
+    if (wasFocus && !this.focusMode) {
+      this._scheduleLoop(); // back on the start screen: resume continuous drift
+    }
   }
 
   triggerPulse(strength = 1, x = null, y = null) {
-    if (!this.enabled || prefersReducedMotion() || this.bgStyle === "quiet") return;
+    if (!this.enabled || prefersReducedMotion() || this.bgStyle === "quiet" || !this.running) return;
     this.pulses.push({ life: 0, maxLife: 1.45, strength, x, y });
     if (this.pulses.length > 5) {
       this.pulses.shift();
     }
+    this._scheduleLoop(); // wake a parked (focus-mode) loop for the ripple's lifetime
   }
 
   setEnabled(enabled) {
@@ -1594,19 +1676,53 @@ export class AmbientField3D {
   start() {
     if (this.running || !this.ctx || !this.enabled || prefersReducedMotion() || this.bgStyle === "quiet") return;
     this.running = true;
+    this._scheduleLoop();
+  }
+
+  // Focus mode (coaching phases): the backdrop holds still and only animates to signal a change
+  // (phase pulse, new equation, theme), then parks its rAF loop. Peripheral motion captures
+  // attention involuntarily, so continuous drift is reserved for the exploratory start screen.
+  _scheduleLoop() {
+    if (!this.running || this.rafId) return;
     let last = performance.now();
+    let lastDraw = 0;
+    this._dirty = true;
     const loop = (now) => {
       if (!this.running) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      this.drawFrame(dt);
+      if (this.focusMode && !this._dirty && this.pulses.length === 0) {
+        this.rafId = 0; // settled: park until something changes
+        return;
+      }
       this.rafId = requestAnimationFrame(loop);
+      // ~30fps when idle (4ms slack so a 60Hz display lands on every 2nd vsync, not 3rd);
+      // full display rate while a pulse ripple is expanding so it stays fluid.
+      if (this.pulses.length === 0 && lastDraw > 0 && now - lastDraw < AMBIENT_FRAME_INTERVAL_MS - 4) {
+        return;
+      }
+      // Skipped frames' time is carried into this draw, so motion speed is unchanged.
+      const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
+      last = now;
+      lastDraw = now;
+      this._dirty = false;
+      this.drawFrame(dt);
     };
     this.rafId = requestAnimationFrame(loop);
   }
 
+  // Request a redraw after a state change: wakes a parked loop, or draws once when not animating.
+  _invalidate() {
+    if (!this.enabled || this.bgStyle === "quiet") return;
+    if (this.running) {
+      this._dirty = true;
+      this._scheduleLoop();
+    } else {
+      this.drawFrame(0);
+    }
+  }
+
   pause() {
     this.running = false;
+    this.pulses.length = 0;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -1624,18 +1740,21 @@ export class AmbientField3D {
     const ctx = this.ctx;
     if (!ctx || !this.enabled || prefersReducedMotion()) return;
 
+    const safeDt = Math.max(0, dt);
     const tempo = this.timeMood === "evening" ? 0.78 : this.timeMood === "morning" ? 1.05 : 0.92;
-    this.time += dt * tempo;
+    this.time += safeDt * tempo;
 
-    const damp = dt > 0 ? Math.min(1, dt * 4.5) : 1;
+    const damp = safeDt > 0 ? 1 - Math.exp(-4.5 * safeDt) : 1;
     this.parallaxX += (this.targetParallaxX - this.parallaxX) * damp;
     this.parallaxY += (this.targetParallaxY - this.parallaxY) * damp;
 
     // Advance shockwave pulses
-    for (let i = this.pulses.length - 1; i >= 0; i--) {
-      this.pulses[i].life += dt;
-      if (this.pulses[i].life >= this.pulses[i].maxLife) {
-        this.pulses.splice(i, 1);
+    if (safeDt > 0) {
+      for (let i = this.pulses.length - 1; i >= 0; i--) {
+        this.pulses[i].life += safeDt;
+        if (this.pulses[i].life >= this.pulses[i].maxLife) {
+          this.pulses.splice(i, 1);
+        }
       }
     }
 
@@ -1681,27 +1800,28 @@ export class AmbientField3D {
         meshPts.push(rowArr);
       }
       const meshAlpha = (this.bgStyle === "drafting" ? 0.22 : 0.14) * intensityScale;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const p0 = meshPts[r][c];
-          const p1 = meshPts[r][c + 1];
-          const p2 = meshPts[r + 1][c];
-          const zAvg = (p0.cam.z + p1.cam.z + p2.cam.z) / 3;
-          renderQueue.push({
-            z: zAvg - 0.6,
-            draw: () => {
-              ctx.lineWidth = 0.9;
-              ctx.strokeStyle = shadeRgb(rgbs.primary, p.isDark ? 1.25 : 0.95, Math.min(0.32, meshAlpha));
-              ctx.beginPath();
-              ctx.moveTo(p0.proj.x, p0.proj.y);
-              ctx.lineTo(p1.proj.x, p1.proj.y);
-              ctx.moveTo(p0.proj.x, p0.proj.y);
-              ctx.lineTo(p2.proj.x, p2.proj.y);
-              ctx.stroke();
-            },
-          });
-        }
-      }
+      const meshStroke = shadeRgb(rgbs.primary, p.isDark ? 1.25 : 0.95, Math.min(0.32, meshAlpha));
+      // Faint floor lattice sits behind everything: one batched path instead of 60 strokes.
+      renderQueue.push({
+        z: -Infinity,
+        draw: () => {
+          ctx.lineWidth = 0.9;
+          ctx.strokeStyle = meshStroke;
+          ctx.beginPath();
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const p0 = meshPts[r][c].proj;
+              const p1 = meshPts[r][c + 1].proj;
+              const p2 = meshPts[r + 1][c].proj;
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p2.x, p2.y);
+            }
+          }
+          ctx.stroke();
+        },
+      });
     }
 
     // 1. 3D Gyroscope Coordinate Rings + Orbiting Nodes (visible in atelier, cosmos, drafting)
@@ -1711,10 +1831,13 @@ export class AmbientField3D {
         { rx: 0.62, ry: this.time * 0.14, rz: 0.28, radius: 2.45, tone: "primary", alpha: 0.24 },
         { rx: -0.48, ry: -this.time * 0.11 + 1.1, rz: -0.35, radius: 1.92, tone: "warning", alpha: 0.20 },
       ];
+      const RUN = 4; // segments per depth-sorted stroke (keeps interleave with solids, 4x fewer strokes)
       for (const ring of ringSpecs) {
         const segs = 36;
         const ringRgb = this._pickToneRgb(ring.tone, rgbs);
-        let prev = null;
+        const segStroke = shadeRgb(ringRgb, p.isDark ? 1.25 : 0.95, Math.min(0.50, ring.alpha * intensityScale));
+        const nodeFill = shadeRgb(ringRgb, p.isDark ? 1.35 : 1.0, Math.min(0.65, ring.alpha * 1.9 * intensityScale));
+        const pts = [];
         for (let i = 0; i <= segs; i++) {
           const theta = (i / segs) * Math.PI * 2;
           const local = {
@@ -1725,34 +1848,35 @@ export class AmbientField3D {
           const spun = rotatePoint(local, ring.rx, ring.ry, ring.rz);
           const world = { x: spun.x, y: spun.y + 0.08, z: spun.z - 1.55 };
           const camPt = rotatePoint(world, camRx * 0.5, camRy * 0.5);
-          const proj = projectPoint(camPt, w, h, fov, cameraDist);
-          if (prev) {
-            const zAvg = (prev.camPt.z + camPt.z) * 0.5;
-            const prevProj = prev.proj;
-            renderQueue.push({
-              z: zAvg,
-              draw: () => {
-                ctx.lineWidth = 1.25;
-                ctx.strokeStyle = shadeRgb(ringRgb, p.isDark ? 1.25 : 0.95, Math.min(0.50, ring.alpha * intensityScale));
-                ctx.beginPath();
-                ctx.moveTo(prevProj.x, prevProj.y);
-                ctx.lineTo(proj.x, proj.y);
-                ctx.stroke();
-              },
-            });
-          }
-          if (i % 12 === 0 && i < segs) {
-            renderQueue.push({
-              z: camPt.z + 0.02,
-              draw: () => {
-                ctx.beginPath();
-                ctx.arc(proj.x, proj.y, 2.8, 0, Math.PI * 2);
-                ctx.fillStyle = shadeRgb(ringRgb, p.isDark ? 1.35 : 1.0, Math.min(0.65, ring.alpha * 1.9 * intensityScale));
-                ctx.fill();
-              },
-            });
-          }
-          prev = { camPt, proj };
+          pts.push({ camPt, proj: projectPoint(camPt, w, h, fov, cameraDist) });
+        }
+        for (let s = 0; s < segs; s += RUN) {
+          const end = Math.min(segs, s + RUN);
+          let zSum = 0;
+          for (let k = s; k <= end; k++) zSum += pts[k].camPt.z;
+          renderQueue.push({
+            z: zSum / (end - s + 1),
+            draw: () => {
+              ctx.lineWidth = 1.25;
+              ctx.strokeStyle = segStroke;
+              ctx.beginPath();
+              ctx.moveTo(pts[s].proj.x, pts[s].proj.y);
+              for (let k = s + 1; k <= end; k++) ctx.lineTo(pts[k].proj.x, pts[k].proj.y);
+              ctx.stroke();
+            },
+          });
+        }
+        for (let i = 0; i < segs; i += 12) {
+          const node = pts[i];
+          renderQueue.push({
+            z: node.camPt.z + 0.02,
+            draw: () => {
+              ctx.beginPath();
+              ctx.arc(node.proj.x, node.proj.y, 2.8, 0, Math.PI * 2);
+              ctx.fillStyle = nodeFill;
+              ctx.fill();
+            },
+          });
         }
       }
     }
@@ -1790,6 +1914,9 @@ export class AmbientField3D {
       railB.push({ cam: cB, proj: projectPoint(cB, w, h, fov, cameraDist) });
     }
 
+    const ribbonFill = shadeRgb(phaseAccent, 1, Math.min(0.28, 0.12 * intensityScale));
+    const ribbonEdge = shadeRgb(phaseAccent, p.isDark ? 1.25 : 1.0, Math.min(0.56, curveAlpha * intensityScale));
+    const ribbonRung = shadeRgb(phaseAccent, 1, Math.min(0.38, 0.18 * intensityScale));
     for (let i = 0; i < ribbonSamples; i++) {
       const a0 = railA[i];
       const a1 = railA[i + 1];
@@ -1805,11 +1932,11 @@ export class AmbientField3D {
           ctx.lineTo(b1.proj.x, b1.proj.y);
           ctx.lineTo(b0.proj.x, b0.proj.y);
           ctx.closePath();
-          ctx.fillStyle = shadeRgb(phaseAccent, 1, Math.min(0.28, 0.12 * intensityScale));
+          ctx.fillStyle = ribbonFill;
           ctx.fill();
 
           ctx.lineWidth = 1.9;
-          ctx.strokeStyle = shadeRgb(phaseAccent, p.isDark ? 1.25 : 1.0, Math.min(0.56, curveAlpha * intensityScale));
+          ctx.strokeStyle = ribbonEdge;
           ctx.beginPath();
           ctx.moveTo(a0.proj.x, a0.proj.y);
           ctx.lineTo(a1.proj.x, a1.proj.y);
@@ -1817,7 +1944,7 @@ export class AmbientField3D {
 
           if (i % 3 === 0) {
             ctx.lineWidth = 0.95;
-            ctx.strokeStyle = shadeRgb(phaseAccent, 1, Math.min(0.38, 0.18 * intensityScale));
+            ctx.strokeStyle = ribbonRung;
             ctx.beginPath();
             ctx.moveTo(a0.proj.x, a0.proj.y);
             ctx.lineTo(b0.proj.x, b0.proj.y);
@@ -1864,6 +1991,8 @@ export class AmbientField3D {
       const toneRgb = this._pickToneRgb(solid.tone, rgbs);
       const scaleSize = solid.size * (isMobile ? 0.78 : 1.0);
       const xPos = solid.x * (isMobile ? 0.68 : 1.0);
+      const prismEdge = shadeRgb(toneRgb, p.isDark ? 1.35 : 0.85, Math.min(0.56, 0.31 * intensityScale));
+      const polyEdge = shadeRgb(toneRgb, p.isDark ? 1.35 : 0.9, Math.min(0.52, 0.28 * intensityScale));
 
       if (solid.kind === "prism") {
         const faces = createBoxFaces(0, 0, 0, scaleSize * 1.25, scaleSize * 0.58, scaleSize * 1.25, toneRgb, 0.28);
@@ -1888,7 +2017,7 @@ export class AmbientField3D {
                 ctx.fill();
               }
               ctx.lineWidth = 1.3;
-              ctx.strokeStyle = shadeRgb(toneRgb, p.isDark ? 1.35 : 0.85, Math.min(0.56, 0.31 * intensityScale));
+              ctx.strokeStyle = prismEdge;
               ctx.stroke();
             },
           });
@@ -1935,7 +2064,7 @@ export class AmbientField3D {
               ctx.fill();
             }
             ctx.lineWidth = 1.2;
-            ctx.strokeStyle = shadeRgb(toneRgb, p.isDark ? 1.35 : 0.9, Math.min(0.52, 0.28 * intensityScale));
+            ctx.strokeStyle = polyEdge;
             ctx.stroke();
           },
         });
@@ -1945,6 +2074,17 @@ export class AmbientField3D {
     // 4. 3D Depth-Sorted Constellation Particles & Mathematical Micro-Glyphs
     const particleCount = isMobile ? 22 : this.particles.length;
     const projectedParticles = [];
+    // ctx.font assignment re-parses a CSS font string; only set it when the size changes.
+    let currentFontSize = -1;
+    // Particles vary only in alpha: one opaque colour per tone + numeric globalAlpha replaces
+    // building and parsing a fresh rgba() string for each of the ~42 particles every frame.
+    const glyphShade = p.isDark ? 1.2 : 0.95;
+    const dotShade = p.isDark ? 1.25 : 1.0;
+    const toneColors = {};
+    for (const tone of ["primary", "accent", "success", "warning"]) {
+      const rgb = this._pickToneRgb(tone, rgbs);
+      toneColors[tone] = { glyph: shadeRgb(rgb, glyphShade, 1), dot: shadeRgb(rgb, dotShade, 1) };
+    }
     for (let i = 0; i < particleCount; i++) {
       const pt = this.particles[i];
       const t = this.time * pt.driftSpeed + pt.phase;
@@ -1968,24 +2108,35 @@ export class AmbientField3D {
                 ? this.dynamicChips[(pt.glyphIndex / 6) % this.dynamicChips.length]
                 : pt.glyph;
             const fontSize = Math.max(10, Math.min(16, Math.round(11 + (cam.z + 3) * 1.1)));
-            ctx.font = `700 ${fontSize}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillStyle = shadeRgb(toneRgb, p.isDark ? 1.2 : 0.95, depthAlpha * 0.72);
+            if (fontSize !== currentFontSize) {
+              currentFontSize = fontSize;
+              ctx.font = GLYPH_FONTS[fontSize];
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+            }
+            ctx.globalAlpha = depthAlpha * 0.72;
+            ctx.fillStyle = toneColors[pt.tone].glyph;
             ctx.fillText(label, proj.x, proj.y);
           } else {
             ctx.beginPath();
             ctx.arc(proj.x, proj.y, pt.size, 0, Math.PI * 2);
-            ctx.fillStyle = shadeRgb(toneRgb, p.isDark ? 1.25 : 1.0, depthAlpha * 0.65);
+            ctx.globalAlpha = depthAlpha * 0.65;
+            ctx.fillStyle = toneColors[pt.tone].dot;
             ctx.fill();
           }
+          ctx.globalAlpha = 1;
         },
       });
     }
 
     // Constellation links in Cosmos / Atelier modes
     if (this.bgStyle === "cosmos" || this.bgStyle === "atelier") {
-      const maxDistSq = (isMobile ? 110 : 145) ** 2;
+      const maxDist = isMobile ? 110 : 145;
+      const maxDistSq = maxDist * maxDist;
+      // Links are hairlines at <=15% alpha: quantise falloff into a few alpha buckets and
+      // stroke each bucket as one path behind the scene, instead of one stroke per link.
+      const BUCKETS = 4;
+      const buckets = Array.from({ length: BUCKETS }, () => []);
       for (let i = 0; i < projectedParticles.length; i++) {
         const a = projectedParticles[i];
         for (let j = i + 1; j < projectedParticles.length; j++) {
@@ -1994,22 +2145,29 @@ export class AmbientField3D {
           const dy = a.proj.y - b.proj.y;
           const d2 = dx * dx + dy * dy;
           if (d2 < maxDistSq) {
-            const falloff = 1 - Math.sqrt(d2) / Math.sqrt(maxDistSq);
-            const zAvg = (a.cam.z + b.cam.z) * 0.5;
-            renderQueue.push({
-              z: zAvg - 0.1,
-              draw: () => {
-                ctx.lineWidth = 0.85;
-                ctx.strokeStyle = shadeRgb(rgbs.primary, 1, falloff * 0.14 * intensityScale);
-                ctx.beginPath();
-                ctx.moveTo(a.proj.x, a.proj.y);
-                ctx.lineTo(b.proj.x, b.proj.y);
-                ctx.stroke();
-              },
-            });
+            const falloff = 1 - Math.sqrt(d2) / maxDist;
+            buckets[Math.min(BUCKETS - 1, Math.floor(falloff * BUCKETS))].push(a.proj, b.proj);
           }
         }
       }
+      renderQueue.push({
+        z: -Infinity,
+        draw: () => {
+          ctx.lineWidth = 0.85;
+          for (let k = 0; k < BUCKETS; k++) {
+            const segs = buckets[k];
+            if (segs.length === 0) continue;
+            const falloff = (k + 0.5) / BUCKETS;
+            ctx.strokeStyle = shadeRgb(rgbs.primary, 1, falloff * 0.14 * intensityScale);
+            ctx.beginPath();
+            for (let s = 0; s < segs.length; s += 2) {
+              ctx.moveTo(segs[s].x, segs[s].y);
+              ctx.lineTo(segs[s + 1].x, segs[s + 1].y);
+            }
+            ctx.stroke();
+          }
+        },
+      });
     }
 
     renderQueue.sort((a, b) => a.z - b.z);
@@ -2047,24 +2205,31 @@ export class AmbientField3D {
 export function attachBackdropParallax(stageEl) {
   if (!stageEl) return () => {};
   let rafId = 0;
+  let lastTime = 0;
   let targetX = 0;
   let targetY = 0;
   let curX = 0;
   let curY = 0;
 
-  const update = () => {
+  const update = (now) => {
     rafId = 0;
     if (prefersReducedMotion() || document.documentElement.dataset.fx === "off") {
+      lastTime = 0;
       stageEl.style.setProperty("--px", "0");
       stageEl.style.setProperty("--py", "0");
       return;
     }
-    curX += (targetX - curX) * 0.2;
-    curY += (targetY - curY) * 0.2;
+    const dt = lastTime > 0 ? Math.max(0, Math.min(0.05, (now - lastTime) / 1000)) : 1 / 60;
+    lastTime = now;
+    const factor = 1 - Math.exp(-13 * dt);
+    curX += (targetX - curX) * factor;
+    curY += (targetY - curY) * factor;
     stageEl.style.setProperty("--px", curX.toFixed(3));
     stageEl.style.setProperty("--py", curY.toFixed(3));
     if (Math.abs(targetX - curX) > 0.005 || Math.abs(targetY - curY) > 0.005) {
       rafId = requestAnimationFrame(update);
+    } else {
+      lastTime = 0;
     }
   };
 
@@ -2121,9 +2286,14 @@ export function triggerMasteryBurst(canvas) {
     };
   });
 
+  if (canvas._burstRafId) {
+    cancelAnimationFrame(canvas._burstRafId);
+    canvas._burstRafId = 0;
+  }
+
   let last = performance.now();
   function step(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
     ctx.clearRect(0, 0, w, h);
     let alive = false;
@@ -2144,12 +2314,13 @@ export function triggerMasteryBurst(canvas) {
       ctx.restore();
     }
     if (alive) {
-      requestAnimationFrame(step);
+      canvas._burstRafId = requestAnimationFrame(step);
     } else {
+      canvas._burstRafId = 0;
       ctx.clearRect(0, 0, w, h);
     }
   }
-  requestAnimationFrame(step);
+  canvas._burstRafId = requestAnimationFrame(step);
 }
 
 /**
@@ -2160,6 +2331,7 @@ export function attach3DTilt(element, maxDeg = 6) {
   let rafPending = false;
   let lastX = 0.5;
   let lastY = 0.5;
+  let tracking = false;
 
   const applyTilt = () => {
     rafPending = false;
@@ -2168,6 +2340,8 @@ export function attach3DTilt(element, maxDeg = 6) {
       element.style.removeProperty("--tilt-ry");
       return;
     }
+    // Pointer left before this frame ran: don't re-apply a stale tilt over the reset.
+    if (!tracking) return;
     const rx = (0.5 - lastY) * (maxDeg * 2);
     const ry = (lastX - 0.5) * (maxDeg * 2);
     element.style.setProperty("--tilt-rx", `${rx.toFixed(2)}deg`);
@@ -2183,6 +2357,12 @@ export function attach3DTilt(element, maxDeg = 6) {
     if (rect.width <= 0 || rect.height <= 0) return;
     lastX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     lastY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    if (!tracking) {
+      // While the pointer drives the tilt, CSS drops its transform transition so the card
+      // follows the cursor directly instead of re-starting a 180-250ms ease every frame.
+      tracking = true;
+      element.classList.add("is-tilt-tracking");
+    }
     if (!rafPending) {
       rafPending = true;
       requestAnimationFrame(applyTilt);
@@ -2190,6 +2370,10 @@ export function attach3DTilt(element, maxDeg = 6) {
   };
 
   const onLeave = () => {
+    if (tracking) {
+      tracking = false;
+      element.classList.remove("is-tilt-tracking");
+    }
     element.style.setProperty("--tilt-rx", "0deg");
     element.style.setProperty("--tilt-ry", "0deg");
     element.style.setProperty("--mx", "50%");

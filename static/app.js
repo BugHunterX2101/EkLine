@@ -423,6 +423,9 @@ const state = {
   view: null,
   lastPhase: null,
   lastTutorMessage: "",
+  // Working lines shown on the previous render (per session), so only new lines animate in.
+  renderedLines: [],
+  renderedLinesSession: null,
   busy: false,
   selectedPhotos: [], // [{ file, blob, name, previewUrl }]
   sessionPreviewUrls: [],
@@ -1659,6 +1662,9 @@ function renderWorkingLines(view) {
   el.workingLinesList.replaceChildren();
   const isTapMode = view.input === "tap";
   const marks = view.marks || {};
+  const prevLines = state.renderedLinesSession === view.session_id ? state.renderedLines : [];
+  state.renderedLines = [...view.lines];
+  state.renderedLinesSession = view.session_id;
 
   if (view.lines.length === 0) {
     const emptyLi = document.createElement("li");
@@ -1671,7 +1677,10 @@ function renderWorkingLines(view) {
   view.lines.forEach((lineText, idx) => {
     const li = document.createElement("li");
     const isLatest = !isTapMode && idx === view.lines.length - 1 && (view.phase === "fix" || view.phase === "prove");
-    li.className = isLatest ? "working-line-item is-latest" : "working-line-item";
+    const isEntering = idx >= prevLines.length || prevLines[idx] !== lineText;
+    li.className = "working-line-item";
+    if (isLatest) li.classList.add("is-latest");
+    if (isEntering) li.classList.add("is-entering");
 
     const num = document.createElement("span");
     num.className = "line-num";
@@ -1874,7 +1883,7 @@ function renderView(view, resetDraft = true) {
   if (prevPhase !== view.phase) {
     ambientField.triggerPulse(0.85);
   }
-  heroScene.pause();
+  heroScene.setEnabled(false);
   el.screenStart.hidden = true;
   el.screenSession.hidden = false;
   el.btnResetTop.hidden = false;

@@ -272,6 +272,12 @@ async function runMobileFlows(browser, baseUrl, guard) {
   assert.ok((await page.locator("#preview-pane .sample-mini-line.is-broke").count()) >= 1);
   assert.equal(await page.getAttribute("#tutor-banner", "data-tone"), "broke");
   await assertNoOverflow(page, "mobile:aarav-breaktest");
+  // Regression: a turn that doesn't change the lines must not blank/fade every line again
+  const reEntering = await page.$$eval(
+    "#working-lines-list .working-line-item.is-entering",
+    (nodes) => nodes.length
+  );
+  assert.equal(reEntering, 0, `Unchanged working lines replayed their entry animation (${reEntering})`);
 
   await submitTurnInput(page, "-12");
   await page.waitForFunction(() => document.querySelector("#turn-input")?.inputMode === "text");
@@ -534,6 +540,62 @@ async function runDesktopFlows(browser, baseUrl, guard) {
   assert.equal(await page.getAttribute("#btn-hero-spin", "aria-pressed"), "true");
   await page.click("#btn-hero-reset");
 
+  // Regression: 3D animation speed is frame-rate independent, bounded under rapid typing, and zero-dt invariant
+  const animSpeedMetrics = await page.evaluate(async () => {
+    const { AlgebraScene3D } = await import("/static/scene3d.js");
+    const mkScene = () => {
+      const c = document.createElement("canvas");
+      c.width = 320;
+      c.height = 220;
+      const s = new AlgebraScene3D(c);
+      s.running = true; // step deterministically via drawFrame
+      return s;
+    };
+
+    const s60 = mkScene();
+    const s120 = mkScene();
+    s60.resetView();
+    s120.resetView();
+    for (let i = 0; i < 30; i++) s60.drawFrame(1 / 60);
+    for (let i = 0; i < 60; i++) s120.drawFrame(1 / 120);
+    const fpsDelta = Math.abs(s60.rotY - s120.rotY);
+
+    const sTyping = mkScene();
+    const startRotY = sTyping.rotY;
+    for (let i = 1; i <= 20; i++) {
+      sTyping.setEquation(`x^2 - ${i}x + 1 = 0`, "custom");
+    }
+    for (let i = 0; i < 10; i++) sTyping.drawFrame(1 / 60);
+    const typingDelta = Math.abs(sTyping.rotY - startRotY);
+
+    const sZero = mkScene();
+    sZero.resetView();
+    const zeroBefore = sZero.rotY;
+    for (let i = 0; i < 10; i++) sZero.drawFrame(0);
+    const zeroDrift = Math.abs(sZero.rotY - zeroBefore);
+
+    s60.destroy();
+    s120.destroy();
+    sTyping.destroy();
+    sZero.destroy();
+
+    return { fpsDelta, typingDelta, zeroDrift };
+  });
+  assert.ok(
+    animSpeedMetrics.fpsDelta < 0.05,
+    `3D animation speed diverged across 60Hz vs 120Hz: delta=${animSpeedMetrics.fpsDelta}`
+  );
+  assert.ok(
+    animSpeedMetrics.typingDelta < 0.45,
+    `Rapid equation typing caused runaway spin: delta=${animSpeedMetrics.typingDelta} rad in 10 frames`
+  );
+  assert.equal(animSpeedMetrics.zeroDrift, 0, "drawFrame(0) must not advance rotation");
+
+  // Character-by-character typing keeps hero stage smooth and accurate
+  await page.fill("#stage-eq-input", "");
+  await page.type("#stage-eq-input", "x^2 - 7x + 12 = 0", { delay: 10 });
+  assert.ok(((await page.textContent("#stage-3d-telemetry")) || "").includes("r₁=3"));
+
   // "Check this" jumps into confirm with pre-filled custom equation, concealing roots across confirm & coaching 3D drawer
   await page.click("#btn-stage-check");
   await page.waitForSelector("#confirm-form:not([hidden])");
@@ -637,8 +699,16 @@ async function runDesktopFlows(browser, baseUrl, guard) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.waitForFunction(() => document.documentElement.dataset.fx === "off");
   assert.equal(await page.getAttribute("#btn-fx-toggle", "aria-pressed"), "false");
+  const horizonAnimOff = await page.evaluate(
+    () => getComputedStyle(document.querySelector(".bg-horizon-plane"), "::before").animationName
+  );
+  assert.equal(horizonAnimOff, "none", "Horizon animation must stop when reduced motion / FX off");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.waitForFunction(() => document.documentElement.dataset.fx === "on");
+  const horizonAnimOn = await page.evaluate(
+    () => getComputedStyle(document.querySelector(".bg-horizon-plane"), "::before").animationName
+  );
+  assert.equal(horizonAnimOn, "horizonGlide", "Horizon ::before animation must run when FX on");
 
   // 3. Correct work workflow -> direct prove -> understood
   assert.equal(await page.getAttribute("html", "data-phase"), "start");
@@ -665,7 +735,106 @@ async function runDesktopFlows(browser, baseUrl, guard) {
   assert.equal(proveChips.includes("r₁="), false, "Prove 3D drawer must not leak twin roots");
   assert.equal(proveChips.includes("r="), false, "Prove 3D drawer must not leak twin double root");
   await page.click("#btn-toggle-session-3d");
-  await solveActiveTwin(page);
+
+  // Regression: motion balance. Coaching screens hold the decorative backdrop still (CSS loops
+  // paused in place, ambient canvas parked) and only animate on state changes.
+  const focusMotion = await page.evaluate(() => {
+    const running = document
+      .getAnimations()
+      // Only looping keyframe animations count; one-shot CSS transitions (e.g. the parabola `d`
+      // morph when the equation changes) are state-change feedback and are allowed.
+      .filter(
+        (a) =>
+          a instanceof CSSAnimation &&
+          a.playState === "running" &&
+          a.effect?.target?.closest?.(".bg-stage")
+      );
+    return {
+      bgRunning: running.length,
+      bgDetail: running.map(
+        (a) =>
+          `${a.animationName}@${a.effect.target.getAttribute("class") || a.effect.target.tagName}`
+      ),
+      chipHalo: getComputedStyle(document.querySelector(".studio-chip"), "::after").animationPlayState,
+    };
+  });
+  assert.equal(
+    focusMotion.bgRunning,
+    0,
+    `Backdrop CSS loops must pause during coaching phases: ${focusMotion.bgDetail.join(", ")}`
+  );
+  assert.equal(focusMotion.chipHalo, "paused", "Studio chip pulse must pause during coaching phases");
+
+  const ambientLoop = await page.evaluate(async () => {
+    const { AmbientField3D, AlgebraScene3D } = await import("/static/scene3d.js");
+    const nextFrames = (n) =>
+      new Promise((res) => {
+        const step = () => (--n <= 0 ? res() : requestAnimationFrame(step));
+        requestAnimationFrame(step);
+      });
+    const c = document.createElement("canvas");
+    c.style.cssText = "position:fixed;left:0;top:0;width:200px;height:120px;opacity:0";
+    document.body.appendChild(c);
+    const field = new AmbientField3D(c);
+    let draws = 0;
+    const orig = field.drawFrame.bind(field);
+    field.drawFrame = (dt) => {
+      draws += 1;
+      orig(dt);
+    };
+    field.setEnabled(true);
+    field.setPhase("fix");
+    await nextFrames(8);
+    const parked = field.running && field.rafId === 0;
+    const drawsWhileParked = draws;
+    await nextFrames(6);
+    const stayedStill = draws === drawsWhileParked;
+    field.triggerPulse(0.8);
+    const wokeForPulse = field.rafId !== 0;
+    field.setPhase("start");
+    await nextFrames(8);
+    const resumedOnStart = field.rafId !== 0 && draws > drawsWhileParked;
+    field.destroy();
+    c.remove();
+
+    // Direct manipulation: rendered rotation stays within ~1 pointer step of the drag target
+    const hc = document.createElement("canvas");
+    hc.width = 300;
+    hc.height = 200;
+    const hero = new AlgebraScene3D(hc);
+    hero.running = true;
+    hero.handlePointerDown({ pointerId: 1, clientX: 0, clientY: 0 });
+    for (let i = 1; i <= 6; i++) {
+      hero.handlePointerMove({ pointerId: 1, clientX: i * 12, clientY: 0 });
+      hero.drawFrame(1 / 60);
+    }
+    const dragGap = Math.abs(hero.targetRotY - hero.rotY);
+    hero.destroy();
+    return { parked, stayedStill, wokeForPulse, resumedOnStart, dragGap };
+  });
+  assert.ok(ambientLoop.parked, "Ambient canvas loop must park once settled in a coaching phase");
+  assert.ok(ambientLoop.stayedStill, "Parked ambient canvas must not redraw without a state change");
+  assert.ok(ambientLoop.wokeForPulse, "A phase pulse must wake the parked ambient loop");
+  assert.ok(ambientLoop.resumedOnStart, "Ambient drift must resume on the start screen");
+  assert.ok(
+    ambientLoop.dragGap < 0.2,
+    `Hero drag must track the pointer (trailing gap ${ambientLoop.dragGap} rad)`
+  );
+
+  // Regression: a newly submitted line animates in (the only one that does)
+  {
+    const twinQ = (await page.textContent("#display-question")) || "";
+    const [step1] = solveQuadraticTwin(twinQ);
+    await submitTurnInput(page, step1);
+    await page.waitForFunction(
+      (expected) => document.querySelector("#working-lines-list .working-line-text")?.textContent === expected,
+      step1
+    );
+    const entering = await page.$$eval("#working-lines-list .working-line-item.is-entering", (n) => n.length);
+    assert.equal(entering, 1, "Exactly the new working line should play its entry animation");
+    await submitTurnInput(page, solveQuadraticTwin(twinQ)[1]);
+    await page.waitForSelector("#end-card-panel:not([hidden])");
+  }
   assert.equal((await page.textContent("#end-status-pill"))?.trim(), "Understood");
   assert.equal(await page.getAttribute("html", "data-phase"), "understood");
 

@@ -359,20 +359,38 @@ body::before {
   height: 180%;
   transform-origin: center top;
   transform: rotateX(68deg) translate3d(calc(var(--px) * -14px), 0, 0);
+  background-image: linear-gradient(
+    to right,
+    transparent calc(50% - 1px),
+    var(--horizon-accent) 50%,
+    transparent calc(50% + 1px)
+  );
+  background-size: 100% 100%;
+  overflow: hidden;
+}
+
+.bg-horizon-plane::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -56px;
+  bottom: 0;
   background-image:
     linear-gradient(to right, var(--horizon-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--horizon-line) 1px, transparent 1px),
-    linear-gradient(to right, transparent calc(50% - 1px), var(--horizon-accent) 50%, transparent calc(50% + 1px));
-  background-size: 56px 56px, 56px 56px, 100% 100%;
+    linear-gradient(to bottom, var(--horizon-line) 1px, transparent 1px);
+  background-size: 56px 56px;
+  will-change: transform;
+  /* Original 18s pace: slow peripheral drift reads as depth, not as motion competing for focus. */
   animation: horizonGlide 18s linear infinite;
 }
 
 @keyframes horizonGlide {
   from {
-    background-position: 0 0, 0 0, 0 0;
+    transform: translate3d(0, 0, 0);
   }
   to {
-    background-position: 0 56px, 0 56px, 0 0;
+    transform: translate3d(0, 56px, 0);
   }
 }
 
@@ -450,8 +468,6 @@ body::before {
   border-radius: 12px;
   border: 1.5px solid var(--prism-edge);
   background: var(--prism-face);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
   box-shadow: inset 0 1px 0 var(--card-highlight);
   display: flex;
   align-items: center;
@@ -570,9 +586,9 @@ body::before {
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   border-left: 2.5px solid color-mix(in srgb, var(--primary) 55%, transparent);
-  background: color-mix(in srgb, var(--surface-glass) 78%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  /* No backdrop-filter: these badges float over a continuously animating backdrop, so a blur
+     here is recomputed every frame. A more opaque fill keeps them legible. */
+  background: color-mix(in srgb, var(--surface-glass) 92%, transparent);
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
@@ -728,19 +744,30 @@ body::before {
   display: none;
 }
 
-[data-fx="off"] .tutor-orb,
-[data-fx="off"] .studio-chip::before,
+[data-fx="off"] .tutor-orb::before,
+[data-fx="off"] .studio-chip::after,
 [data-fx="off"] .tile-3d.is-missing,
 [data-fx="off"] .working-line-item,
 [data-fx="off"] .tutor-banner.is-updating .tutor-message,
 [data-fx="off"] .session-3d-drawer,
 [data-fx="off"] .bg-orb,
 [data-fx="off"] .bg-horizon-plane,
+[data-fx="off"] .bg-horizon-plane::before,
 [data-fx="off"] .arc-ring,
 [data-fx="off"] .bg-prism-3d,
 [data-fx="off"] .gyro-ring,
 [data-fx="off"] .bg-formula-float {
   animation: none !important;
+}
+
+/* Focus mode: during coaching phases the decorative backdrop loops hold still (paused in place,
+   so nothing jumps) and resume on the start screen. Peripheral motion captures attention
+   involuntarily; while the student reads and repairs their working, only state-change feedback
+   moves. The ambient canvas follows the same rule in scene3d.js (AmbientField3D.focusMode). */
+:root[data-phase]:not([data-phase="start"]) .bg-stage *,
+:root[data-phase]:not([data-phase="start"]) .bg-stage *::before,
+:root[data-phase]:not([data-phase="start"]) .studio-chip::after {
+  animation-play-state: paused;
 }
 
 [data-fx="off"] .btn-shine::after,
@@ -783,8 +810,8 @@ body::before {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow: var(--shadow-sm), inset 0 1px 0 var(--card-highlight);
 }
 
@@ -859,14 +886,45 @@ body::before {
   border: 1px solid color-mix(in srgb, var(--primary) 20%, transparent);
 }
 
+.studio-chip {
+  position: relative;
+  isolation: isolate;
+}
+
 .studio-chip::before {
   content: "";
+  flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
-  animation: pulseOrb 2.6s ease-in-out infinite;
+}
+
+/* Compositor-only halo centred on the ::before dot (9px padding + 3px radius = 12px centre).
+   18px disc: scale .667 = 3px ring, 1 = 6px ring (same range as the old box-shadow pulse). */
+.studio-chip::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  z-index: -1;
+  transform: scale(0.667);
+  pointer-events: none;
+  animation: haloPulseChip 2.6s ease-in-out infinite;
+}
+
+@keyframes haloPulseChip {
+  0%, 100% {
+    transform: scale(0.667);
+  }
+  50% {
+    transform: scale(1);
+  }
 }
 
 .brand-subtitle {
@@ -1199,8 +1257,10 @@ body::before {
 .notebook-card {
   position: relative;
   background: var(--glass-card);
-  backdrop-filter: blur(18px) saturate(1.16);
-  -webkit-backdrop-filter: blur(18px) saturate(1.16);
+  /* Glass is 86-92% opaque, so a 10px blur reads the same as 18px at roughly half the
+     per-frame cost (the backdrop animates, so every glass panel re-blurs each frame). */
+  backdrop-filter: blur(10px) saturate(1.16);
+  -webkit-backdrop-filter: blur(10px) saturate(1.16);
   color: var(--card-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1219,7 +1279,7 @@ body::before {
 
 /* Asymmetric Start Studio */
 .start-studio {
-  animation: stageEnter 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: stageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .studio-grid {
@@ -1647,13 +1707,15 @@ body::before {
   width: 60%;
   height: 100%;
   background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.22), transparent);
-  transform: skewX(-18deg);
-  transition: left 0.55s ease;
+  transform: translateX(0) skewX(-18deg);
+  /* Sweep with transform (compositor) rather than `left` (layout every frame).
+     260% of the button = 433.33% of this 60%-wide sheen, same path as before. */
+  transition: transform 0.55s ease;
   pointer-events: none;
 }
 
 .btn-shine:hover:not(:disabled)::after {
-  left: 140%;
+  transform: translateX(433.33%) skewX(-18deg);
 }
 
 .btn-secondary {
@@ -1816,6 +1878,17 @@ body::before {
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
+/* While the pointer drives the tilt (rAF-coalesced in JS), follow it directly: a transform
+   transition here restarts on every frame and makes the card trail the cursor. The ease above
+   still applies when tracking ends and the card settles back. */
+.tilt-card.is-tilt-tracking {
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.visual-3d-stage.is-tilt-tracking .tiles-3d-wrap {
+  transition: none;
+}
+
 .sample-btn {
   flex-direction: column;
   align-items: flex-start;
@@ -1869,7 +1942,7 @@ body::before {
 
 /* Session Progress Stepper */
 .session-wrapper {
-  animation: stageEnter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: stageEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .session-stepper {
@@ -1879,8 +1952,8 @@ body::before {
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--surface-glass);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow: var(--shadow-sm), inset 0 1px 0 var(--card-highlight);
 }
 
@@ -2139,8 +2212,8 @@ body::before {
 /* Tutor Banner */
 .tutor-banner {
   background: var(--glass-card);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border);
   border-left: 4px solid var(--primary);
   border-radius: var(--radius);
@@ -2201,20 +2274,43 @@ body::before {
 }
 
 .tutor-orb {
+  position: relative;
+  flex-shrink: 0;
   width: 9px;
   height: 9px;
   border-radius: 999px;
   background: var(--primary);
-  box-shadow: 0 0 0 4px var(--primary-soft);
-  animation: pulseOrb 2.4s ease-in-out infinite;
 }
 
-@keyframes pulseOrb {
+/* Pulsing halo = the old animated box-shadow ring (3px <-> 6px), drawn as a scaled disc behind
+   the dot. Animating transform stays on the compositor; animating box-shadow repainted the
+   banner every frame, forever. 21px disc: scale .714 = 3px ring, 1 = 6px ring. */
+.tutor-orb::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  background: var(--primary-soft);
+  z-index: -1;
+  transform: scale(0.81);
+}
+
+/* Motion carries meaning here: the orb "speaks" (two soft beats) when a new tutor message
+   arrives, then rests, instead of pulsing forever beside the text the student is reading. */
+.tutor-banner.is-updating .tutor-orb::before {
+  animation: haloPulseOrb 1.2s ease-in-out 2;
+}
+
+.tutor-banner {
+  isolation: isolate;
+}
+
+@keyframes haloPulseOrb {
   0%, 100% {
-    box-shadow: 0 0 0 3px var(--primary-soft);
+    transform: scale(0.714);
   }
   50% {
-    box-shadow: 0 0 0 6px var(--primary-soft);
+    transform: scale(1);
   }
 }
 
@@ -2575,6 +2671,11 @@ body::before {
   display: flex;
   align-items: stretch;
   gap: 8px;
+}
+
+/* Only lines that are new (or changed) since the last turn animate in; re-rendering the list
+   every turn used to blank and fade every existing line, making each reply feel like a reload. */
+.working-line-item.is-entering {
   animation: stageEnter 0.22s ease-out both;
 }
 
