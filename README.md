@@ -51,7 +51,7 @@ No step ever reveals a correct root or a corrected line. A deterministic **leak 
 
 ## Architecture
 
-Ek Line is a single Python process with four layers. Requests reach one shared set of handlers through **either** a standard-library HTTP server **or** a FastAPI app, so the product runs with no third-party packages at all.
+A static browser client talks to a single Python process with three server-side layers: HTTP, ingest and the deterministic core. Requests reach one shared set of handlers through **either** a standard-library HTTP server **or** a FastAPI app, so the product runs with no third-party packages at all.
 
 ```mermaid
 flowchart TB
@@ -87,7 +87,7 @@ flowchart TB
     UI -- "fetch JSON / multipart" --> FAST
     FAST -- "reuses handlers" --> STD
     STD --> IMG
-    IMG --> RD
+    IMG -- "clean JPEGs" --> RD
     RD -- "ReadResult (question, lines, unsure)" --> ENG
     STD --> ENG
     ENG --> COACH
@@ -151,7 +151,7 @@ sequenceDiagram
         H->>E: turn()
         E->>G: has_distress(value)?
         E->>C: break_test / check_step / coach.step(event)
-        E->>G: is_safe_output(message, forbidden roots and lines)
+        E->>G: sanitize_message(message, forbidden roots and lines)
         E-->>UI: View {phase, message, marks, visual, input}
     end
 
@@ -176,7 +176,8 @@ stateDiagram-v2
     suspect --> fix: pick_right (level 0)
     suspect --> fix: pick_wrong (starts at level 1)
 
-    fix --> fix: bad / idk (hint level +1, max 5)
+    fix --> fix: idk (level +1) / bad (level +1 once allowance used)
+    fix --> fix: ok_line (valid line, level -1)
     fix --> prove: ok_done (repaired line reaches the answer)
     fix --> not_yet: level above 5 or 24 turns
 
@@ -235,8 +236,8 @@ A custom tokenizer and recursive-descent parser. It **never** calls `eval`, `sym
 
 - **Break Test.** `break_test()` chooses a probe that **never discloses a valid root**:
   - `substitute`: a wrong integer root the broken line created.
-  - `find_another`: a root the broken line lost.
-  - `compare`: evaluate both sides at a safe value.
+  - `find_another`: ask the student to find the root the broken line lost, without naming it.
+  - `compare`: evaluate both sides of the previous line at a small integer that isn't a root of any line involved.
 - **Anti-guess barrier.** `is_guess_barrier()` won't accept a bare `x = 5` as a "fixed line" unless it follows from real working.
 
 ### Trap tagger and twins: [app/tagger.py](app/tagger.py) and [app/twins.py](app/twins.py)
@@ -282,11 +283,11 @@ flowchart LR
 
 | Element | Behaviour | Evidence |
 |---|---|---|
-| Start-screen backdrop | Animated, capped at **30 fps** (full rate only while a ripple plays) | Ambient decoration doesn't need 60 fps. The cap halves the main-thread cost. |
+| Start-screen backdrop | Animated, capped at **30 fps** (full rate only while a ripple plays) | Ambient decoration doesn't need 60 fps. Together with cheaper drawing, this cuts the backdrop's main-thread time 3.5–5.3× (see the table below). |
 | Coaching-screen backdrop | **Frozen in place**. The canvas loop parks and CSS loops pause. | Motion onset captures attention involuntarily (Abrams & Christ, 2003; Bartram, Ware & Calvert, 2003). Decorative "seductive details" hurt learning (Harp & Mayer, 1998). WCAG 2.2 SC 2.2.2 says looping motion should stop. |
 | Tutor orb | Pulses **twice per new message**, then rests | Motion that signals a change is useful; constant motion becomes noise. |
 | Working lines | Only **new or changed** lines animate in | Re-animating unchanged lines suggests changes that didn't happen. |
-| Durations | 100–500 ms for UI feedback | NN/g and Material motion guidance |
+| Durations | 0.22–0.55 s for entrances and state feedback; the tutor-orb halo uses two 1.2 s beats | NN/g and Material guidance (roughly 100–500 ms for UI feedback). The halo is a slow attention cue, not a transition. |
 | `prefers-reduced-motion` | All animation and transitions off | WCAG 2.2 SC 2.3.3 |
 
 ### Performance engineering
@@ -371,6 +372,8 @@ flowchart LR
     main --> server
     main --> engine
     main --> reader
+    main --> images
+    main --> models
     server --> engine
     server --> images
     server --> reader
@@ -427,10 +430,10 @@ uvicorn --factory app.main:create_app --env-file .env
 |---|---|---|---|
 | `READER` | `fake`, `openai`, `anthropic` | `fake` | `fake` serves saved sample JSON with no network calls |
 | `FAKE_READ` | path to a JSON reading | `eval/fake_read.json` | Used when `READER=fake` and no sample is chosen |
-| `MODEL` | vision model ID | provider default | Required for live readers |
+| `MODEL` | vision model ID | `gpt-4o-mini` (OpenAI) / `claude-sonnet-4-20250514` (Anthropic) | Optional; overrides the reader's default model |
 | `OPENAI_API_KEY` | key | empty | Only for `READER=openai` |
 | `ANTHROPIC_API_KEY` | key | empty | Only for `READER=anthropic` |
-| `HOST` / `PORT` | bind address | `127.0.0.1` / `8000` | `0.0.0.0` on Render |
+| `HOST` / `PORT` | bind address | `127.0.0.1` / `8000` | On Render, the start command binds `0.0.0.0:$PORT` |
 | `SESSION_RATE_LIMIT_PER_MIN` | integer (`0` = off) | `0` locally, `60` on Render | Per-IP `POST /session` limit |
 | `PHOTO_RATE_LIMIT` | integer (`0` = off) | `15` with a live reader | Per-IP live photo reads per 10 minutes |
 
@@ -440,7 +443,7 @@ There is deliberately no Gemini adapter, because of under-18 usage terms.
 
 ## API reference
 
-All responses are JSON. Errors are returned as `{"detail": "..."}` with a meaningful status code.
+`/` and `/static/*` serve the web app. Every other endpoint returns JSON, and errors come back as `{"detail": "..."}` with a meaningful status code.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -452,7 +455,16 @@ All responses are JSON. Errors are returned as `{"detail": "..."}` with a meanin
 | `POST` | `/session/{id}/turn` | JSON `TurnIn` `{kind: tap \| number \| line \| idk \| tell_me, value}` | Updated `View` |
 | `GET` | `/session/{id}/card` | — | Mistake Card data |
 
-Status codes in use: `413` (too large), `415` (unsupported image: HEIC, SVG and GIF are rejected), `422` (invalid input or out-of-scope maths), `429` (rate or session limits).
+| Status | When |
+|---|---|
+| `400` | Malformed request body (bad multipart boundary, Content-Length or chunking) |
+| `404` | Unknown or expired session (30-minute idle TTL), or an unknown page |
+| `409` | Action out of order, e.g. a turn before confirming, or the card before the session ends |
+| `413` | Request body or image too large |
+| `415` | Unsupported or corrupt image (HEIC, SVG and GIF are rejected), or more than 2 photos |
+| `422` | Invalid input or out-of-scope maths |
+| `429` | Rate limit, per-session request cap or active-session cap reached |
+| `502` | The vision provider failed or returned an unreadable result |
 
 ---
 
@@ -498,7 +510,7 @@ The browser suite covers 5 flows on a 360×740 phone and a 1280×800 desktop. Be
 - **Health check:** `/health`
 - **Defaults:** `READER=fake`, 60 sessions/min and 15 photo reads per 10 min per IP
 
-For a live reader, set `READER`, `MODEL` and the matching API key in Render's environment settings. Keep `--workers 1`.
+For a live reader, set `READER` and the matching API key (plus `MODEL` to override the default) in Render's environment settings. Keep `--workers 1`.
 
 > **Recommended next step:** static assets are currently served with `Cache-Control: no-store`. Versioned filenames (for example `app.<hash>.js`) with long-lived immutable caching would make repeat visits noticeably faster on mobile networks.
 
@@ -529,7 +541,7 @@ For a live reader, set `READER`, `MODEL` and the matching API key in Render's en
 
 <div align="center">
 
-Built in Python 3.13 with optional FastAPI, Uvicorn, Pydantic, Pillow, python-dotenv and SymPy, and tested with unittest, pytest, HTTPX and Playwright.<br/>
+Built in Python 3.13 with optional FastAPI, Uvicorn, Pydantic, Pillow, python-dotenv and SymPy (an optional cross-check only; the checker never needs it), and tested with unittest, pytest, HTTPX and Playwright.<br/>
 Developed with AI coding assistance under human-reviewed architecture, clean-room algebra checking and deterministic testing.
 
 </div>
