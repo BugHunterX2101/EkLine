@@ -1,0 +1,18 @@
+{
+  "readable": true,
+  "question": "(x+3)^2=25",
+  "lines": [
+    {
+      "text": "x^2+9=25",
+      "unsure": ["^2"]
+    },
+    {
+      "text": "x^2=16",
+      "unsure": []
+    },
+    {
+      "text": "x=4",
+      "unsure": []
+    }
+  ]
+}

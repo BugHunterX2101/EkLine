@@ -1,0 +1,28 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local photo artifacts (never commit real student pages)
+eval/photos/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.heic
+*.heif
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+PRD Class 10 maths tutor that finds the broken step.md

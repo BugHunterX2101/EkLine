@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="parchment" data-fx="on" data-bg-style="atelier" data-time-mood="afternoon" data-bg-intensity="rich" data-phase="start">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Ek Line — Find the broken step</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231B4D3E'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='monospace' font-weight='bold' font-size='15' fill='%23FAF8F4'%3E1L%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to workspace</a>
+
+  <!-- Curated Multi-Layered 3D Mathematical Atelier Backdrop -->
+  <div id="bg-stage" class="bg-stage" aria-hidden="true">
+    <div class="bg-aurora">
+      <span class="bg-orb bg-orb-1"></span>
+      <span class="bg-orb bg-orb-2"></span>
+      <span class="bg-orb bg-orb-3"></span>
+    </div>
+
+    <div class="bg-horizon-wrap">
+      <div class="bg-horizon-plane"></div>
+    </div>
+
+    <svg class="bg-drafting-arcs" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <g transform="translate(720 450)">
+        <g class="arc-ring arc-ring-outer">
+          <circle cx="0" cy="0" r="420" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="6 12" />
+          <circle cx="0" cy="0" r="350" fill="none" stroke="currentColor" stroke-width="0.9" stroke-dasharray="2 14" />
+          <path d="M -430 0 L -395 0 M 395 0 L 430 0 M 0 -430 L 0 -395 M 0 395 L 0 430" stroke="currentColor" stroke-width="1.2" />
+          <path d="M -304 -304 L -280 -280 M 280 280 L 304 304 M 304 -304 L 280 -280 M -280 280 L -304 304" stroke="currentColor" stroke-width="1" />
+        </g>
+        <g class="arc-ring arc-ring-inner">
+          <circle cx="0" cy="0" r="265" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="20 8 4 8" />
+          <circle cx="0" cy="0" r="188" fill="none" stroke="currentColor" stroke-width="0.8" stroke-dasharray="4 10" />
+          <line x1="-320" y1="0" x2="-210" y2="0" stroke="currentColor" stroke-width="0.9" />
+          <line x1="210" y1="0" x2="320" y2="0" stroke="currentColor" stroke-width="0.9" />
+          <line x1="0" y1="-320" y2="-210" x2="0" stroke="currentColor" stroke-width="0.9" />
+          <line x1="0" y1="210" y2="320" x2="0" stroke="currentColor" stroke-width="0.9" />
+        </g>
+        <path id="bg-arc-parabola" class="arc-parabola" d="M -360 -240 Q 0 280 360 -240" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="5 9" />
+      </g>
+    </svg>
+
+    <div class="bg-css3d-rig">
+      <div class="bg-prism-3d">
+        <div id="bg-prism-front" class="prism-face prism-front">x²</div>
+        <div class="prism-face prism-back"></div>
+        <div id="bg-prism-right" class="prism-face prism-right">Δ</div>
+        <div class="prism-face prism-left"></div>
+        <div id="bg-prism-top" class="prism-face prism-top">±</div>
+        <div class="prism-face prism-bottom"></div>
+        <div class="prism-core"></div>
+      </div>
+
+      <div class="bg-gyro-3d">
+        <span class="gyro-ring gyro-ring-a"></span>
+        <span class="gyro-ring gyro-ring-b"></span>
+        <span class="gyro-ring gyro-ring-c"></span>
+        <span id="bg-gyro-core" class="gyro-core">Δ</span>
+      </div>
+
+      <span id="bg-formula-tl" class="bg-formula-float formula-tl">Δ = b² − 4ac</span>
+      <span id="bg-formula-tr" class="bg-formula-float formula-tr">α + β = −b/a</span>
+      <span id="bg-formula-bl" class="bg-formula-float formula-bl">y = ax² + bx + c</span>
+      <span id="bg-formula-br" class="bg-formula-float formula-br">(x − α)(x − β)</span>
+    </div>
+
+    <canvas id="ambient-3d-canvas" class="ambient-3d-canvas"></canvas>
+    <div class="bg-vignette-grain"></div>
+  </div>
+
+  <canvas id="celebration-canvas" class="celebration-canvas" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark-3d" aria-hidden="true">
+          <span class="brand-mark-face">1L</span>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1 class="brand-title">Ek Line</h1>
+            <span id="studio-greeting" class="studio-chip">Focus Desk</span>
+          </div>
+          <p id="brand-subtitle" class="brand-subtitle">Class 10 Algebra · Find the broken step</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="theme-switcher" role="radiogroup" aria-label="Desk theme">
+          <button type="button" class="theme-dot is-active" data-theme-choice="parchment" role="radio" aria-checked="true" aria-label="Parchment studio theme" title="Parchment">
+            <span class="dot-swatch swatch-parchment" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="theme-dot" data-theme-choice="chalkboard" role="radio" aria-checked="false" aria-label="Midnight chalkboard theme" title="Chalkboard">
+            <span class="dot-swatch swatch-chalkboard" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="theme-dot" data-theme-choice="blueprint" role="radio" aria-checked="false" aria-label="Blueprint grid theme" title="Blueprint">
+            <span class="dot-swatch swatch-blueprint" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="backdrop-control" id="backdrop-control">
+          <button
+            type="button"
+            id="btn-backdrop-menu"
+            class="btn btn-outline btn-sm backdrop-trigger"
+            aria-expanded="false"
+            aria-controls="backdrop-popover"
+            aria-haspopup="dialog"
+          >
+            <span class="backdrop-orb-icon" aria-hidden="true"></span>
+            <span id="backdrop-btn-label">Atelier</span>
+          </button>
+
+          <div
+            id="backdrop-popover"
+            class="backdrop-popover"
+            role="dialog"
+            aria-labelledby="popover-heading"
+            hidden
+          >
+            <div class="popover-head popover-head-main">
+              <div class="popover-title-group">
+                <h2 id="popover-heading" class="popover-heading">Atmosphere</h2>
+                <p id="popover-subheading" class="popover-subheading">Personalize 3D depth &amp; light</p>
+              </div>
+              <button type="button" id="btn-popover-close" class="popover-close" aria-label="Close backdrop settings">×</button>
+            </div>
+            <div class="popover-section">
+              <span id="popover-style-title" class="popover-label">3D Backdrop Style</span>
+              <div class="popover-grid" role="radiogroup" aria-label="Backdrop scene style">
+                <button type="button" class="choice-chip is-active" data-bg-style-choice="atelier" role="radio" aria-checked="true" id="bg-style-atelier">Atelier</button>
+                <button type="button" class="choice-chip" data-bg-style-choice="cosmos" role="radio" aria-checked="false" id="bg-style-cosmos">Cosmos</button>
+                <button type="button" class="choice-chip" data-bg-style-choice="drafting" role="radio" aria-checked="false" id="bg-style-drafting">Drafting</button>
+                <button type="button" class="choice-chip" data-bg-style-choice="quiet" role="radio" aria-checked="false" id="bg-style-quiet">Quiet</button>
+              </div>
+            </div>
+
+            <div class="popover-section">
+              <span id="popover-mood-title" class="popover-label">Lighting Mood</span>
+              <div class="popover-grid" role="radiogroup" aria-label="Lighting mood">
+                <button type="button" class="choice-chip is-active" data-mood-choice="auto" role="radio" aria-checked="true" id="mood-auto">Auto</button>
+                <button type="button" class="choice-chip" data-mood-choice="morning" role="radio" aria-checked="false" id="mood-morning">Dawn</button>
+                <button type="button" class="choice-chip" data-mood-choice="afternoon" role="radio" aria-checked="false" id="mood-afternoon">Studio</button>
+                <button type="button" class="choice-chip" data-mood-choice="evening" role="radio" aria-checked="false" id="mood-evening">Twilight</button>
+              </div>
+            </div>
+
+            <div class="popover-section">
+              <span id="popover-depth-title" class="popover-label">3D Presence</span>
+              <div class="popover-grid popover-grid-2" role="radiogroup" aria-label="3D presence intensity">
+                <button type="button" class="choice-chip is-active" data-intensity-choice="rich" role="radio" aria-checked="true" id="intensity-rich">Vivid</button>
+                <button type="button" class="choice-chip" data-intensity-choice="subtle" role="radio" aria-checked="false" id="intensity-subtle">Subtle</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="btn-fx-toggle" class="btn btn-outline btn-sm fx-toggle" aria-pressed="true" title="Toggle 3D motion">
+          <span class="fx-dot" aria-hidden="true"></span>
+          <span id="fx-label">3D FX</span>
+        </button>
+
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" id="lang-en" class="lang-btn is-active" aria-pressed="true">English</button>
+          <button type="button" id="lang-hinglish" class="lang-btn" aria-pressed="false">Hinglish</button>
+        </div>
+
+        <button type="button" id="btn-reset-top" class="btn btn-ghost btn-sm" hidden>New question</button>
+      </div>
+    </header>
+
+    <main id="main-content" class="main-content">
+      <div id="error-banner" class="alert-banner" role="alert" hidden>
+        <div class="alert-body">
+          <strong id="error-title" class="alert-title">Could not continue</strong>
+          <p id="error-text" class="alert-text"></p>
+        </div>
+        <div class="alert-actions">
+          <button type="button" id="btn-error-fallback" class="btn btn-secondary btn-sm" hidden>Type lines instead</button>
+          <button type="button" id="btn-error-dismiss" class="btn btn-ghost btn-sm" aria-label="Dismiss error">Dismiss</button>
+        </div>
+      </div>
+
+      <!-- Screen 1: Curated Asymmetric Start Studio -->
+      <section id="screen-start" class="start-studio" aria-labelledby="start-heading">
+        <div class="studio-grid">
+          <!-- Primary Action Desk -->
+          <div class="notebook-card start-card hero-card">
+            <div class="card-header">
+              <div class="eyebrow-row">
+                <span class="eyebrow" id="start-eyebrow">Step-by-step checker</span>
+                <span id="scope-pill" class="scope-pill">1-variable algebra, zero data saved</span>
+              </div>
+              <h2 id="start-heading" class="card-title">Show your working. Find the one line that broke.</h2>
+              <p id="start-lead" class="card-lead">
+                Ek Line checks your algebra step by step without giving away the answer.
+              </p>
+            </div>
+
+            <div class="notice-box" id="ai-disclosure">
+              <p id="disclosure-text">
+                <strong>Honest AI notice:</strong> An AI reader copies your photo into maths lines and can misread handwriting, so you always review and edit first. Algebra code—not the AI—checks your steps.
+              </p>
+              <p id="privacy-text" class="privacy-note">
+                Please cover or crop out your name and roll number. Photos stay in memory only and are sent to the configured vision provider when uploaded.
+              </p>
+            </div>
+
+            <form id="upload-form" class="upload-form" novalidate>
+              <div id="dropzone-box" class="upload-zone">
+                <div class="upload-zone-art" aria-hidden="true">
+                  <span class="sheet-stack sheet-back"></span>
+                  <span class="sheet-stack sheet-mid"></span>
+                  <span class="sheet-stack sheet-front">
+                    <span id="sheet-line-mark" class="sheet-line-mark">x² − 3x</span>
+                  </span>
+                </div>
+                <input
+                  id="photo-input"
+                  class="sr-only"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  multiple
+                >
+                <label for="photo-input" id="photo-label" class="btn btn-primary btn-block file-label">
+                  Add 1 or 2 photos (JPG, PNG, WebP)
+                </label>
+                <p id="photo-hint" class="field-hint">
+                  Flat page, good light, one question — or drop photos here. Large photos are resized in your browser before upload.
+                </p>
+              </div>
+
+              <div id="selected-photos" class="photo-thumbs" hidden aria-live="polite"></div>
+
+              <div id="start-actions" class="start-actions">
+                <button type="submit" id="btn-read-photos" class="btn btn-primary btn-block btn-shine" hidden>
+                  Read my photo
+                </button>
+                <button type="button" id="btn-type-instead" class="btn btn-secondary btn-block">
+                  Type the lines instead
+                </button>
+              </div>
+
+              <div id="loading-status" class="loading-row" role="status" aria-live="polite" hidden>
+                <span class="spinner" aria-hidden="true"></span>
+                <span id="loading-text">Reading your photo...</span>
+              </div>
+            </form>
+          </div>
+
+          <!-- Right Showcase Column: Interactive 3D Stage + Curated Specimens -->
+          <div class="showcase-col">
+            <div id="hero-3d-stage" class="notebook-card stage-3d-card" aria-label="Interactive 3D algebra model">
+              <div class="stage-3d-header">
+                <div class="stage-3d-title-wrap">
+                  <span id="stage-3d-kicker" class="stage-kicker">Interactive 3D Algebra Model</span>
+                  <p id="stage-3d-eq" class="stage-eq-pill">x² − 3x − 10 = 0</p>
+                </div>
+                <div class="stage-3d-tools">
+                  <span id="stage-3d-hint" class="drag-hint">Drag to orbit</span>
+                  <button type="button" id="btn-hero-spin" class="btn btn-outline btn-icon" aria-pressed="true" aria-label="Pause 3D rotation" title="Toggle spin">↻</button>
+                  <button type="button" id="btn-hero-reset" class="btn btn-outline btn-icon" aria-label="Reset 3D view" title="Reset view">⌖</button>
+                </div>
+              </div>
+
+              <div class="stage-3d-viewport">
+                <canvas id="hero-3d-canvas" class="hero-3d-canvas" aria-hidden="true"></canvas>
+              </div>
+
+              <div id="stage-3d-telemetry" class="stage-3d-telemetry" aria-live="polite"></div>
+
+              <div class="stage-3d-modes" role="group" aria-label="3D model preview mode">
+                <button type="button" class="mode-pill is-active" data-scene-mode="aarav" id="mode-pill-aarav">Factor Slip</button>
+                <button type="button" class="mode-pill" data-scene-mode="meena" id="mode-pill-meena">(x + 3)² Tiles</button>
+                <button type="button" class="mode-pill" data-scene-mode="correct" id="mode-pill-correct">Balanced Roots</button>
+              </div>
+
+              <form id="stage-eq-form" class="stage-eq-form" novalidate>
+                <label for="stage-eq-input" class="sr-only">Test your own equation in 3D</label>
+                <input
+                  id="stage-eq-input"
+                  class="math-input stage-eq-input"
+                  type="text"
+                  maxlength="80"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="Try any equation: e.g. x^2 - 7x + 12 = 0"
+                >
+                <button type="submit" id="btn-stage-check" class="btn btn-outline btn-sm stage-eq-check-btn">Check this</button>
+              </form>
+            </div>
+
+            <div class="notebook-card samples-card">
+              <p id="samples-label" class="samples-title">Or try a sample student page (no photo needed):</p>
+              <div class="samples-grid">
+                <button type="button" class="btn btn-outline sample-btn tilt-card" data-sample="aarav" id="sample-aarav">
+                  <span class="sample-name">Aarav</span>
+                  <span class="sample-desc">Factor sign slip</span>
+                  <span class="sample-eq" aria-hidden="true">x² − 3x − 10 = 0</span>
+                </button>
+                <button type="button" class="btn btn-outline sample-btn tilt-card" data-sample="meena" id="sample-meena">
+                  <span class="sample-name">Meena</span>
+                  <span class="sample-desc">Squared sum &amp; stuck</span>
+                  <span class="sample-eq" aria-hidden="true">(x + 3)² = 25</span>
+                </button>
+                <button type="button" class="btn btn-outline sample-btn tilt-card" data-sample="correct" id="sample-correct">
+                  <span class="sample-name">Correct work</span>
+                  <span class="sample-desc">Clean solution</span>
+                  <span class="sample-eq" aria-hidden="true">x² − 5x + 6 = 0</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Screen 2+: Active Session Workspace -->
+      <section id="screen-session" class="session-wrapper" hidden aria-live="off">
+        <!-- Curated 4-Stage Diagnostic Stepper -->
+        <nav id="session-stepper" class="session-stepper" aria-label="Session progress">
+          <ol class="stepper-list">
+            <li class="stepper-item is-active" data-step="confirm">
+              <span class="stepper-dot" aria-hidden="true">1</span>
+              <span class="stepper-label" id="step-lbl-confirm">Confirm</span>
+            </li>
+            <li class="stepper-item" data-step="suspect">
+              <span class="stepper-dot" aria-hidden="true">2</span>
+              <span class="stepper-label" id="step-lbl-suspect">Suspect</span>
+            </li>
+            <li class="stepper-item" data-step="fix">
+              <span class="stepper-dot" aria-hidden="true">3</span>
+              <span class="stepper-label" id="step-lbl-fix">Fix</span>
+            </li>
+            <li class="stepper-item" data-step="prove">
+              <span class="stepper-dot" aria-hidden="true">4</span>
+              <span class="stepper-label" id="step-lbl-prove">Prove it</span>
+            </li>
+          </ol>
+          <div class="stepper-track" aria-hidden="true">
+            <div id="stepper-progress-fill" class="stepper-progress-fill"></div>
+          </div>
+        </nav>
+
+        <div id="session-layout" class="session-layout">
+          <!-- Left column on desktop: Photo / Sample preview -->
+          <aside id="preview-pane" class="notebook-card preview-pane" hidden aria-label="Notebook preview">
+            <div class="pane-header">
+              <h2 id="preview-title" class="pane-title">Your page</h2>
+              <span id="preview-badge" class="pane-chip" aria-hidden="true">Specimen</span>
+            </div>
+            <div id="preview-body" class="preview-body"></div>
+          </aside>
+
+          <!-- Main workspace column -->
+          <div class="workspace-col">
+            <!-- Tutor message banner -->
+            <div id="tutor-banner" class="tutor-banner" role="status" aria-live="polite" aria-atomic="true">
+              <div class="tutor-banner-top">
+                <span class="tutor-orb" aria-hidden="true"></span>
+                <span id="phase-badge" class="phase-badge">Confirm</span>
+              </div>
+              <p id="tutor-message" class="tutor-message"></p>
+            </div>
+
+            <!-- Confirm phase form -->
+            <form id="confirm-form" class="notebook-card notebook-sheet" hidden novalidate>
+              <div class="sheet-section">
+                <label for="confirm-question" id="confirm-question-label" class="field-label">Question</label>
+                <input
+                  id="confirm-question"
+                  class="math-input"
+                  type="text"
+                  maxlength="120"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="e.g. x^2 - 3x - 10 = 0"
+                >
+                <div id="confirm-question-pretty" class="math-pretty-pill" hidden aria-hidden="true"></div>
+              </div>
+
+              <div class="sheet-section">
+                <div class="lines-header">
+                  <div class="lines-header-title">
+                    <span id="confirm-lines-label" class="field-label">Your lines (top to bottom)</span>
+                    <span id="confirm-lines-count" class="lines-count-pill">0 / 20</span>
+                  </div>
+                  <button type="button" id="btn-add-line" class="btn btn-ghost btn-sm">+ Add line</button>
+                </div>
+                <p id="confirm-unsure-hint" class="unsure-legend" hidden>
+                  Highlighted signs or symbols looked unclear in the photo — please double-check them.
+                </p>
+                <ol id="confirm-lines-list" class="confirm-lines-list"></ol>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" id="btn-confirm-submit" class="btn btn-primary btn-block btn-shine">
+                  Yes, that is what I wrote
+                </button>
+              </div>
+            </form>
+
+            <!-- Coaching phase (suspect / fix / prove) -->
+            <div id="coaching-card" class="notebook-card notebook-sheet" hidden>
+              <div class="question-strip">
+                <div class="question-strip-head">
+                  <div class="question-strip-meta">
+                    <span id="question-tag" class="question-tag">Question</span>
+                    <span id="session-stats-pill" class="session-stats-pill" hidden></span>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-toggle-session-3d"
+                    class="btn btn-outline btn-sm session-3d-toggle"
+                    aria-expanded="false"
+                    aria-controls="session-3d-drawer"
+                  >
+                    3D Graph
+                  </button>
+                </div>
+                <div id="display-question" class="math-display question-math"></div>
+                <div id="display-question-pretty" class="math-pretty-sub" hidden aria-hidden="true"></div>
+                <div id="session-3d-drawer" class="session-3d-drawer" hidden>
+                  <div class="session-3d-bar">
+                    <span id="session-3d-eq" class="session-3d-eq"></span>
+                    <div class="session-3d-tools">
+                      <span id="session-3d-hint" class="drag-hint">Drag to orbit</span>
+                      <button type="button" id="btn-session-3d-spin" class="btn btn-outline btn-icon" aria-pressed="true" aria-label="Pause 3D rotation" title="Toggle spin">↻</button>
+                      <button type="button" id="btn-session-3d-reset" class="btn btn-outline btn-icon" aria-label="Reset 3D view" title="Reset view">⌖</button>
+                    </div>
+                  </div>
+                  <div class="session-3d-viewport">
+                    <canvas id="session-3d-canvas" class="session-3d-canvas" aria-hidden="true"></canvas>
+                  </div>
+                  <div id="session-3d-chips" class="session-3d-chips"></div>
+                </div>
+              </div>
+
+              <div class="lines-container">
+                <p id="lines-instruction" class="field-label"></p>
+                <ol id="working-lines-list" class="working-lines-list"></ol>
+              </div>
+
+              <!-- Level 4 Area Tiles Visual (Accessible SVG + 3D Isometric Prism Mode) -->
+              <div id="visual-container" class="visual-box" hidden>
+                <div class="visual-header">
+                  <p id="visual-caption" class="visual-caption"></p>
+                  <div class="visual-mode-tabs" role="group" aria-label="Area model perspective">
+                    <button type="button" id="btn-visual-2d" class="visual-tab is-active" aria-pressed="true">2D</button>
+                    <button type="button" id="btn-visual-3d" class="visual-tab" aria-pressed="false">3D</button>
+                  </div>
+                </div>
+                <div id="visual-svg-host" class="visual-svg-host" aria-hidden="false"></div>
+                <div id="visual-3d-stage" class="visual-3d-stage" role="img" hidden aria-hidden="true"></div>
+                <p id="visual-tile-readout" class="visual-readout" aria-live="polite"></p>
+              </div>
+
+              <!-- Turn input form (number or line) -->
+              <form id="turn-form" class="turn-form" hidden novalidate>
+                <label for="turn-input" id="turn-input-label" class="field-label">Your answer</label>
+                <div class="input-submit-row">
+                  <input
+                    id="turn-input"
+                    class="math-input"
+                    type="text"
+                    maxlength="120"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                  >
+                  <button type="submit" id="btn-turn-submit" class="btn btn-primary btn-shine">Send</button>
+                </div>
+                <div id="turn-pretty-preview" class="math-pretty-pill" hidden aria-hidden="true"></div>
+
+                <!-- Tactile 3D Maths keypad -->
+                <div id="math-keypad" class="math-keypad" role="group" aria-label="Maths symbols">
+                  <button type="button" class="key-btn" data-insert="x">x</button>
+                  <button type="button" class="key-btn" data-insert="²">x²</button>
+                  <button type="button" class="key-btn" data-insert="√(">√</button>
+                  <button type="button" class="key-btn" data-insert="±">±</button>
+                  <button type="button" class="key-btn" data-insert="=">=</button>
+                  <button type="button" class="key-btn" data-insert="(">(</button>
+                  <button type="button" class="key-btn" data-insert=")">)</button>
+                  <button type="button" class="key-btn" data-insert="+">+</button>
+                  <button type="button" class="key-btn" data-insert="-">−</button>
+                  <button type="button" class="key-btn" data-insert="/">/</button>
+                  <button type="button" class="key-btn key-wide" data-insert=" or ">or</button>
+                  <button type="button" class="key-btn key-wide" data-action="backspace" id="key-backspace" aria-label="Backspace">⌫</button>
+                </div>
+              </form>
+
+              <!-- Always-available scaffolding buttons -->
+              <div id="help-actions" class="help-actions" hidden>
+                <button type="button" id="btn-idk" class="btn btn-secondary">I don't know</button>
+                <button type="button" id="btn-tell-me" class="btn btn-ghost">Just tell me</button>
+              </div>
+            </div>
+
+            <!-- End card (understood / not_yet) -->
+            <div id="end-card-panel" class="notebook-card mistakecard tilt-card" hidden>
+              <div class="mistakecard-foil" aria-hidden="true"></div>
+              <div class="mistakecard-header">
+                <span id="end-status-pill" class="status-pill">Understood</span>
+                <h2 id="end-card-heading" class="card-title">Mistake Card</h2>
+              </div>
+              <div id="end-card-meta" class="end-card-meta" hidden></div>
+
+              <dl id="mistake-card-fields" class="card-dl" hidden>
+                <div class="card-row">
+                  <dt id="lbl-can-do">What you can do</dt>
+                  <dd id="val-can-do"></dd>
+                </div>
+                <div class="card-row">
+                  <dt id="lbl-not-yet">Not yet</dt>
+                  <dd id="val-not-yet"></dd>
+                </div>
+                <div class="card-row">
+                  <dt id="lbl-ask-teacher">Ask your teacher</dt>
+                  <dd id="val-ask-teacher"></dd>
+                </div>
+                <div class="card-row">
+                  <dt id="lbl-try-next">Try next</dt>
+                  <dd id="val-try-next"></dd>
+                </div>
+              </dl>
+
+              <div id="safety-pause-box" class="safety-box" hidden>
+                <p id="safety-pause-text"></p>
+                <p id="safety-helpline-detail" class="safety-helpline">
+                  Tele-MANAS (India, free 24×7): <strong>14416</strong> or <strong>1800-891-4416</strong>
+                </p>
+              </div>
+
+              <div class="end-actions">
+                <button type="button" id="btn-download-card" class="btn btn-secondary" hidden>
+                  Download Mistake Card (PNG)
+                </button>
+                <button type="button" id="btn-start-another" class="btn btn-primary btn-shine">
+                  Start another question
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p id="footer-privacy">No login, no saved names, photos stay in memory only.</p>
+      <p id="footer-helpline">
+        Feeling overwhelmed or distressed? Talk to a trusted adult, or call Tele-MANAS (free, 24×7 in India): <strong>14416</strong>.
+      </p>
+    </footer>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: ek-line
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn --factory app.main:create_app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.3
+      - key: READER
+        value: fake
+      - key: FAKE_READ
+        value: eval/fake_read.json
+      - key: WEB_CONCURRENCY
+        value: 1
+      - key: SESSION_RATE_LIMIT_PER_MIN
+        value: 60
+      - key: PHOTO_RATE_LIMIT
+        value: 15

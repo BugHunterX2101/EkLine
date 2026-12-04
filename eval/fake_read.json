@@ -1,0 +1,22 @@
+{
+  "readable": true,
+  "question": "x^2-3x-10=0",
+  "lines": [
+    {
+      "text": "x^2-5x+2x-10=0",
+      "unsure": []
+    },
+    {
+      "text": "x(x-5)+2(x-5)=0",
+      "unsure": ["+"]
+    },
+    {
+      "text": "(x-5)(x-2)=0",
+      "unsure": ["-"]
+    },
+    {
+      "text": "x=5 or x=2",
+      "unsure": []
+    }
+  ]
+}
